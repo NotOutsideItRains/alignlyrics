@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="expressive">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlignLyrics account</title>
+<link rel="stylesheet" href="/account.css">
+<script>
+  document.documentElement.dataset.themeMode = localStorage.getItem('alignlyrics-mode') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+</head>
+<body>
+<main id="page" aria-busy="true"></main>
+<script type="module" src="/account.js"></script>
+</body>
+</html>

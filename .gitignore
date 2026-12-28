@@ -1,0 +1,12 @@
+/target
+/library
+/helpers
+node_modules/
+*.vocals.wav
+*.onnx
+# Personal settings and keys
+.cargo/
+undertow-url.txt
+discord-app-id.txt
+*-key.txt
+*.log

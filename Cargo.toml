@@ -1,0 +1,52 @@
+[package]
+name = "alignlyrics"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+default = ["bundled-ort"]
+# Downloads ONNX Runtime at build time and links it.
+bundled-ort = ["ort/download-binaries", "ort/tls-native", "ort/copy-dylibs"]
+# Loads the ONNX Runtime library named by ORT_DYLIB_PATH instead.
+load-dynamic = ["ort/load-dynamic"]
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+base64 = "0.22"
+flate2 = "1"
+yaml-rust2 = { version = "0.11", default-features = false }
+tungstenite = "0.30"
+anyhow = "1"
+axum = "0.8"
+getrandom = "0.4"
+hmac = "0.13"
+hound = "3.5"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-31"] }
+realfft = "3"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+# The time on log lines, in the computer's own zone.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "json", "platform-verifier"] }
+argon2 = "0.6.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# Graphics cards, through DirectML.
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+
+# And on Linux through WebGPU, which runs over Vulkan on AMD and NVIDIA alike.
+[target.'cfg(target_os = "linux")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["webgpu"] }
+
+[profile.dev]
+opt-level = 2

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="expressive">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlignLyrics</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 256 256%22 width=%2264%22 height=%2264%22 fill=%22%23ffd8ec%22 color=%22%23ffd8ec%22%3E%3Crect width=%22256%22 height=%22256%22 rx=%2256%22 fill=%22%237a536a%22/%3E%3Cg transform=%22translate(48 48) scale(.625)%22 color=%22%23ffd8ec%22 fill=%22%23ffd8ec%22%3E%3Cg transform=%22translate(-2 8)%22%3E%3Cpath d=%22M24 176C24 98 70 40 148 30L218 20C228 19 236 26 236 36V164A44 44 0 1 1 192 120V76L148 83C118 88 100 106 92 139A44 44 0 1 1 24 176Z%22/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+<script>
+  // Light or dark from the first frame, not only once the app has arrived.
+  document.documentElement.dataset.themeMode = localStorage.getItem('alignlyrics-mode') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+<style>
+  /* Stand-ins for what the app has not drawn yet. In the page itself, so they need nothing else to arrive. */
+  .ghost, m-chip:not(:defined), m-navigation-rail-item:not(:defined), m-navigation-bar-item:not(:defined),
+  m-icon-button:not(:defined), m-extended-fab:not(:defined), #count:empty::before {
+    background: var(--mtrl-sys-color-surface-container-high, #8882); animation: ghost 1.4s ease-in-out infinite alternate;
+  }
+  @keyframes ghost { to { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) { .ghost, :not(:defined), #count::before { animation: none !important; } }
+  #count:empty::before { content: ''; display: block; width: 180px; height: 14px; margin-top: 4px; border-radius: 8px; }
+  m-icon-button:not(:defined) { flex: none; width: 40px; height: 40px; border-radius: 50%; }
+  m-extended-fab:not(:defined) { width: 120px; height: 56px; border-radius: 18px; font-size: 0; }
+  m-chips:not(:defined) { display: flex; flex-wrap: wrap; gap: 8px; }
+  m-chip:not(:defined) { height: 32px; border-radius: 10px; font-size: 14px; line-height: 32px; padding: 0 14px; color: transparent; }
+  m-navigation-bar:not(:defined) { grid-column: 1 / -1; justify-content: space-around; padding: 14px 8px; }
+  @media (max-width: 700px) { m-navigation-bar:not(:defined) { display: flex; } }
+  m-navigation-rail:not(:defined) { display: flex; flex-direction: column; gap: 16px; width: 96px; padding: 72px 20px; }
+  @media (max-width: 700px) { m-navigation-rail:not(:defined) { display: none; } }
+  m-navigation-rail-item:not(:defined), m-navigation-bar-item:not(:defined) { width: 56px; height: 32px; border-radius: 16px; font-size: 0; }
+  .ghost { list-style: none; border-radius: 20px; }
+  li.ghost { background: none; animation: none; }
+  li.ghost i, li.ghost b, li.ghost small { display: block; background: var(--mtrl-sys-color-surface-container-high, #8882); animation: ghost 1.4s ease-in-out infinite alternate; }
+  li.ghost i { aspect-ratio: 1; border-radius: 20px; }
+  li.ghost b, li.ghost small { height: 14px; margin-top: 12px; border-radius: 8px; width: 75%; }
+  li.ghost small { height: 12px; margin-top: 8px; width: 45%; }
+</style>
+</head>
+<body>
+<div id="shell">
+  <m-navigation-rail value="library" no-toggle aria-label="Sections">
+    <span slot="header" class="logo" role="img" aria-label="AlignLyrics"></span>
+    <m-navigation-rail-item value="library">Library</m-navigation-rail-item>
+    <m-navigation-rail-item value="foryou">For You</m-navigation-rail-item>
+    <m-navigation-rail-item value="find">Search</m-navigation-rail-item>
+    <m-navigation-rail-item value="maker">Create</m-navigation-rail-item>
+    <m-navigation-rail-item value="videos">Videos</m-navigation-rail-item>
+  </m-navigation-rail>
+  <main>
+    <section id="library" class="view">
+      <div class="top">
+        <span class="logo" role="img" aria-label="AlignLyrics"></span>
+        <div class="title">
+          <h1><span>Lyrics</span> <span>library</span></h1>
+          <p id="count"></p>
+        </div>
+        <a class="me" href="/accounts" aria-label="Your account" title="Your account"></a>
+        <m-icon-button id="share" aria-label="Use from other apps" title="Use from other apps"></m-icon-button>
+        <m-icon-button id="settings" aria-label="Settings" title="Settings"></m-icon-button>
+        <m-icon-button id="mode" aria-label="Light or dark" title="Light or dark"></m-icon-button>
+      </div>
+      <div id="mine" class="sh-card" hidden></div>
+      <div class="bar">
+      <div class="pill"><input id="filter" type="search" placeholder="Filter the library" aria-label="Filter the library"></div>
+      <div class="filters">
+        <m-chips id="chips" value="all" selection="single" selection-required aria-label="Show">
+          <m-chip value="all" variant="filter">All</m-chip>
+          <m-chip value="mine" variant="filter">Yours</m-chip>
+          <m-chip value="own" variant="filter">TTMLs</m-chip>
+          <m-chip value="made" variant="filter">Generated</m-chip>
+          <m-chip value="todo" variant="filter">Not timed</m-chip>
+        </m-chips>
+      </div>
+      </div>
+      <ul id="grid" class="grid" aria-busy="true">
+        <li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li><li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li><li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li><li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li><li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li><li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li><li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li><li class="ghost" aria-hidden="true"><i></i><b></b><small></small></li>
+      </ul>
+      <div id="none" hidden></div>
+    </section>
+    <section id="find" class="view" hidden>
+      <h1>Find music</h1>
+      <form id="search" class="pill">
+        <input type="search" aria-label="Search for a song or paste a YouTube link" placeholder="Song, artist or YouTube link" maxlength="200" required>
+        <m-button type="submit" size="m">Search</m-button>
+      </form>
+      <div id="found"></div>
+    </section>
+    <section id="maker" class="view" hidden></section>
+    <section id="videos" class="view" hidden></section>
+    <section id="foryou" class="view" hidden></section>
+    <section id="profile" class="view" hidden></section>
+    <section id="song" class="view" hidden></section>
+    <!-- Outside the sections, so it stays put while the library scrolls. -->
+    <m-extended-fab id="import" class="fab" variant="primary">Import</m-extended-fab>
+  </main>
+  <m-navigation-bar value="library" aria-label="Sections">
+    <m-navigation-bar-item value="library">Library</m-navigation-bar-item>
+    <m-navigation-bar-item value="foryou">For You</m-navigation-bar-item>
+    <m-navigation-bar-item value="find">Search</m-navigation-bar-item>
+    <m-navigation-bar-item value="maker">Create</m-navigation-bar-item>
+    <m-navigation-bar-item value="videos">Videos</m-navigation-bar-item>
+  </m-navigation-bar>
+</div>
+<input id="files" type="file" multiple hidden>
+<div id="tune" hidden></div>
+<audio id="player" preload="auto"></audio>
+<audio id="deck" preload="auto"></audio>
+<audio id="deck2" preload="auto"></audio>
+<script type="module" src="/app.js" onerror="document.getElementById('count').textContent = 'The app did not load. Reload the page to try again.'; document.getElementById('grid').replaceChildren()"></script>
+<script type="module" src="/presence.js"></script>
+</body>
+</html>

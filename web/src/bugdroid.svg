@@ -1,0 +1,16 @@
+<svg class="interlude bugdroid" viewBox="0 -30 100 138" aria-hidden="true">
+<!-- The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License. -->
+<g class="bd-hop">
+<g fill="#3ddc84">
+<path d="M22 46a28 26 0 0 1 56 0z"/>
+<path d="M36 26 29 14M64 26l7-12" stroke="#3ddc84" stroke-width="4" stroke-linecap="round"/>
+<path d="M22 49h56v34q0 6-6 6H28q-6 0-6-6z"/>
+<rect class="bd-arm bd-left" x="9" y="49" width="10" height="32" rx="5"/>
+<rect class="bd-arm bd-right" x="81" y="49" width="10" height="32" rx="5"/>
+<rect x="33" y="82" width="10" height="24" rx="5"/>
+<rect x="57" y="82" width="10" height="24" rx="5"/>
+</g>
+<g class="bd-open" fill="#10231a"><circle cx="39" cy="35" r="3.5"/><circle cx="61" cy="35" r="3.5"/></g>
+<path class="bd-happy" d="M34 37l5-5 5 5M56 37l5-5 5 5" fill="none" stroke="#10231a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>

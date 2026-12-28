@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="expressive">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlignLyrics</title>
+<meta name="description" content="Word-by-word lyrics, karaoke and lyrics videos, on a server of your own. With a free API for song marks.">
+<meta property="og:site_name" content="AlignLyrics">
+<meta property="og:type" content="website">
+<meta property="og:title" content="AlignLyrics">
+<meta property="og:description" content="Word-by-word lyrics, karaoke and lyrics videos. Free lookups for AI-made and explicit songs.">
+<meta property="og:image" content="{base}/og.png">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#7a536a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 256 256%22 width=%2264%22 height=%2264%22 fill=%22%23ffd8ec%22 color=%22%23ffd8ec%22%3E%3Crect width=%22256%22 height=%22256%22 rx=%2256%22 fill=%22%237a536a%22/%3E%3Cg transform=%22translate(48 48) scale(.625)%22 color=%22%23ffd8ec%22 fill=%22%23ffd8ec%22%3E%3Cg transform=%22translate(-2 8)%22%3E%3Cpath d=%22M24 176C24 98 70 40 148 30L218 20C228 19 236 26 236 36V164A44 44 0 1 1 192 120V76L148 83C118 88 100 106 92 139A44 44 0 1 1 24 176Z%22/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="/public.css">
+<script>
+  document.documentElement.dataset.themeMode = localStorage.getItem('alignlyrics-mode') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#top"><span class="logo" aria-hidden="true"></span><span>AlignLyrics</span></a>
+  <nav aria-label="On this page">
+    <a href="#library">Library</a>
+    <a href="#api">API</a>
+    <a href="#about">About</a>
+  </nav>
+  <button id="mode" class="round" type="button" aria-label="Light or dark"></button>
+  <a class="go" href="/accounts">Sign in</a>
+</header>
+<main id="top">
+  <section class="hero">
+    <div>
+      <h1>Lyrics that light up <em>word by word</em>.</h1>
+      <p>AlignLyrics is a self-hosted music app. It listens to a song, times every word of its lyrics, and plays them back as you listen.</p>
+      <p class="actions"><a class="go big" href="#library">Browse the library</a><a class="go big tonal" href="#api">Use the API</a></p>
+    </div>
+    <p class="demo" aria-hidden="true"></p>
+  </section>
+
+  <section aria-label="Totals">
+    <dl class="stats">
+      <div><dt>Songs</dt><dd id="s-songs">–</dd></div>
+      <div><dt>Songs synced</dt><dd id="s-synced">–</dd></div>
+      <div><dt>Marked AI-made</dt><dd id="s-ai">–</dd></div>
+      <div><dt>Hours of computer time lent</dt><dd id="s-lent">–</dd></div>
+    </dl>
+  </section>
+
+  <section id="library">
+    <h2>The library</h2>
+    <p>Titles and marks are free to look through. Listening and lyrics need an account.</p>
+    <input id="search" class="search" type="search" placeholder="Search a song or artist" aria-label="Search a song or artist" maxlength="100" autocomplete="off">
+    <div class="chips" role="group" aria-label="Filter">
+      <button type="button" data-filter="" aria-pressed="true">All</button>
+      <button type="button" data-filter="ai" aria-pressed="false">AI-made</button>
+      <button type="button" data-filter="explicit" aria-pressed="false">Explicit</button>
+    </div>
+    <p id="found" class="quiet" role="status"></p>
+    <ul id="songs"></ul>
+    <p class="actions"><button id="more" class="go tonal" type="button" hidden>Show more</button></p>
+    <p class="quiet">No AI mark means nobody has flagged the song, not that a person made it. Marks come from the music server, Unison, YouTube when the owner allows it, or are set by hand.</p>
+  </section>
+
+  <section id="lenders" hidden>
+    <h2>Top lenders</h2>
+    <p>Members who lend their computers to time other people's songs, and chose to show it. The ratio is time lent over time used.</p>
+    <ol id="ranks"></ol>
+  </section>
+
+  <section id="api">
+    <h2>Free API</h2>
+    <p>No key and no account. It is read-only, answers in JSON, allows 120 requests a minute, and works from other websites.</p>
+    <div class="routes">
+      <article><h3>Look a song up</h3><p>By ISRC, YouTube link or video id, or title and artist. ISRC only works where the audio file carries one.</p><code>{base}/api/public/lookup?title=Song&amp;artist=Someone</code><code>{base}/api/public/lookup?youtube=VIDEO_ID</code><code>{base}/api/public/lookup?isrc=ISRC</code></article>
+      <article><h3>List songs</h3><p>Filter with q, ai, explicit and language. Page with limit (up to 200) and offset.</p><code><a href="/api/public/songs?ai=true">{base}/api/public/songs?ai=true</a></code><code>{base}/api/public/songs/{id}</code></article>
+      <article><h3>Numbers</h3><p>Totals for the library, and the lenders who chose to be listed.</p><code><a href="/api/public/stats">{base}/api/public/stats</a></code><code><a href="/api/public/leaderboard">{base}/api/public/leaderboard</a></code></article>
+      <article><h3>Reading an answer</h3><p><b>ai</b> is true when marked, false when the owner took a mark off, and null when nothing is known. A song that isn't found is unknown too. <b>explicit</b> false means not marked. <b>language</b> is null when the lyrics don't say.</p></article>
+    </div>
+  </section>
+
+  <section id="about">
+    <h2>About AlignLyrics</h2>
+    <div class="routes">
+      <article><h3>Word timing</h3><p>A model listens to the separated vocals and places each word. You can also bring your own TTML, fix timings in the built-in editor, and export TTML or enhanced LRC.</p></article>
+      <article><h3>TunePlayer</h3><p>The player side: a queue, recommendations, karaoke with the vocals removed, translations and a family friendly mode that censors swearing.</p></article>
+      <article><h3>Lyrics videos</h3><p>Turn a few lines into a story or card video with the song's audio, and share it with others here.</p></article>
+      <article><h3>Invite only</h3><p>Accounts come from invites. Members can lend their computers to do the AI work, and bring their own.</p></article>
+    </div>
+    <p class="quiet">Built on open work, including <a href="https://github.com/better-lyrics/composer" rel="noopener noreferrer">Composer</a> (pronunciation and decoding, AGPL-3.0), the HubertFA alignment model (non-commercial use), <a href="https://github.com/binimum/am-lyrics" rel="noopener noreferrer">am-lyrics</a> and <a href="https://github.com/better-lyrics/braccato" rel="noopener noreferrer">braccato</a>. A personal, non-commercial project.</p>
+  </section>
+</main>
+<script type="module" src="/public.js"></script>
+</body>
+</html>

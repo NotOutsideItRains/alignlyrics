@@ -1,0 +1,20 @@
+{
+  "name": "alignlyrics-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@braccato/core": "1.22.0",
+    "@braccato/parsers": "0.4.3",
+    "@fontsource-variable/google-sans-flex": "^5",
+    "@material-symbols/svg-400": "^0",
+    "@material/material-color-utilities": "0.4.0",
+    "@uimaxbai/am-lyrics": "1.11.2",
+    "material": "3.23.9"
+  },
+  "devDependencies": {
+    "esbuild": "^0"
+  }
+}
