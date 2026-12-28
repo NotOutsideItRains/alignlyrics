@@ -1362,7 +1362,7 @@ function redoVocals() {
 }
 
 async function settings() {
-  const [now, shared] = await Promise.all([json('/api/settings'), json('/api/discord')]);
+  const [now, shared, linked] = await Promise.all([json('/api/settings'), json('/api/discord'), me.owner ? json('/api/eclipse') : null]);
   // Discord, the translators on this computer and its long jobs are the owner's.
   const owner = me.owner;
   const input = (label, value, props = {}) => {
@@ -1405,6 +1405,8 @@ async function settings() {
   search.checked = autoVideo();
   const discord = el('input', { type: 'checkbox' });
   discord.checked = shared.on;
+  const [eclipse, eclipseBox] = input('Undertow addon link for music videos', '', { type: 'password', placeholder: linked?.set ? 'Saved. Type to replace it.' : 'Your Eclipse link' });
+  const forget = el('input', { type: 'checkbox' });
   const redo = owner && redoVocals();
   const family = el('input', { type: 'checkbox' });
   family.checked = familyOn();
@@ -1448,7 +1450,10 @@ async function settings() {
       el('label', {}, 'Over the written word', written), pictureRow,
       el('label', {}, 'Translate with', service), boxes, el('label', {}, 'Instrumental breaks', breaks),
       el('label', { class: 'check' }, search, 'Look for a music video when I open a song'),
-      el('p', {}, "Sends the song's artist and title to YouTube. Off, you can still find one from a song's ⋮ menu."),
+      el('p', {}, "Sends the song's artist and title to YouTube, and first to Undertow if its link is saved. Off, you can still find one from a song's ⋮ menu."),
+      owner && eclipse,
+      owner && el('p', {}, "Videos are asked for through this link before YouTube is searched, for everyone on this AlignLyrics. It stays on this computer."),
+      owner && linked.set && el('label', { class: 'check' }, forget, 'Forget the saved link'),
       owner && el('label', { class: 'check' }, discord, 'Show my status on Discord'),
       owner && el('p', {}, "Anyone who can see your Discord activity sees the song's title, artist and album cover and your song counts. Off, nothing is sent to Discord."),
       redo), 'Save'))) return;
@@ -1464,6 +1469,8 @@ async function settings() {
   localStorage.setItem('alignlyrics-video-search', search.checked ? 'on' : 'off');
   interlude = breaks.value;
   localStorage.setItem('alignlyrics-interlude', interlude);
+  if (owner && forget.checked) await call('/api/eclipse', { method: 'PUT', body: '' });
+  else if (owner && eclipseBox.value.trim()) await call('/api/eclipse', { method: 'PUT', body: eclipseBox.value });
   if (keyBox.value.trim()) await call('/api/deepl-key', { method: 'PUT', body: keyBox.value });
   await sendJson('/api/settings', 'PUT', { service: service.value, ollama_url: ollamaUrlBox.value.trim(), ollama_model: model.value, libre_url: libreUrlBox.value.trim() });
   languages = null;

@@ -1009,7 +1009,7 @@ export function tunePlayer(app) {
         el('div', { class: 'tp-more' },
           el('m-button', { class: 'tp-karaoke', variant: karaoke ? 'filled' : 'tonal', onclick: guard(sing) }, karaoke ? 'Exit karaoke' : 'Karaoke'),
           el('m-button', { variant: familyOn() ? 'filled' : 'tonal', 'aria-pressed': String(familyOn()), title: 'Censor swear words in the lyrics and the sound', onclick: () => setFamily(!familyOn()) }, 'Family friendly'),
-          el('m-button', { variant: videos ? 'filled' : 'tonal', 'aria-pressed': String(videos), title: 'Show the music video, found on YouTube', onclick: () => setVideos(!videos) }, 'Video'),
+          el('m-button', { variant: videos ? 'filled' : 'tonal', 'aria-pressed': String(videos), title: 'Show the music video', onclick: () => setVideos(!videos) }, 'Video'),
           canFade && el('m-button', { variant: automix ? 'filled' : 'tonal', 'aria-pressed': String(automix), title: 'Blend each song into the next on the beat', onclick: guard(() => setAutomix(!automix)) }, 'Automix'),
           el('m-button', { variant: 'text', onclick: guard(toAlignLyrics) }, 'Open in AlignLyrics'),
           el('m-button', { variant: 'text', onclick: guard(() => edit(current())) }, 'Edit details'),

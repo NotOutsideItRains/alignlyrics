@@ -1094,6 +1094,25 @@ struct Looked {
     note: Option<&'static str>,
 }
 
+const OUT_OF_STEP: &str = "Its sound doesn't match this song, so it may be out of step.";
+
+#[derive(Serialize)]
+struct Linked {
+    set: bool,
+}
+
+/// Whether an addon link is saved. The link itself never goes back to a browser.
+async fn eclipse_link(State(app): State<Arc<App>>, Extension(who): Extension<Who>) -> Result<Json<Linked>, Failure> {
+    who.only_owner()?;
+    Ok(Json(Linked { set: crate::eclipse::saved(&app.sources.key_file).is_some() }))
+}
+
+async fn save_eclipse_link(State(app): State<Arc<App>>, Extension(who): Extension<Who>, link: String) -> Result<StatusCode, Failure> {
+    who.only_owner()?;
+    crate::eclipse::save(&app.sources.key_file, &link).map_err(|e| fail(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Looks for the song's music video, or takes the one at the link sent.
 fn fetch_video(app: &App, file: &str, link: &str) -> Result<Looked, Failure> {
     let song = app.song(file)?;
@@ -1115,17 +1134,19 @@ fn fetch_video(app: &App, file: &str, link: &str) -> Result<Looked, Failure> {
             return Ok(Looked { found: known.is_some() && to.is_file(), note: None });
         }
         let name = crate::details::shown_name(&Fixes::load(app), &song);
-        let found = video::find(&name, &song, &to, &report);
+        let found = video::get(crate::eclipse::saved(&app.sources.key_file).as_ref(), None, &name, &song, &to, &report);
         *progress() = None;
         let found = found.map_err(failed)?;
+        let note = found.as_ref().is_some_and(|(_, matched)| !matched).then_some(OUT_OF_STEP);
+        let found = found.map(|(video, _)| video);
         keep_video(&song, found.as_ref())?;
-        return Ok(Looked { found: found.is_some(), note: None });
+        return Ok(Looked { found: found.is_some(), note });
     };
     let taken = video::take(&id, &song, &to, &report);
     *progress() = None;
     let (video, matched) = taken.map_err(failed)?;
     keep_video(&song, Some(&video))?;
-    let note = (!matched).then_some("Its sound doesn't match this song, so it may be out of step.");
+    let note = (!matched).then_some(OUT_OF_STEP);
     Ok(Looked { found: true, note })
 }
 
@@ -1733,6 +1754,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/job", get(job).delete(crate::work::cancel))
         .route("/api/search", get(search))
         .route("/api/key", put(save_key))
+        .route("/api/eclipse", get(eclipse_link).put(save_eclipse_link))
         .route("/api/import", post(import))
         .route("/api/files/{name}", put(upload))
         .route("/api/songs/{song}", delete(remove))
