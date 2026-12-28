@@ -57,6 +57,12 @@ if [ "$(printf '%s\n2.38\n' "$GLIBC" | sort -V | head -n1)" != 2.38 ]; then
     echo "This is older than Debian 13, so this server can't do AI work, and can't hand out the Linux helper."
     FEATURES="--no-default-features --features load-dynamic"
 fi
+# The built-in ONNX Runtime also needs AVX, which Celeron and Pentium chips often lack. With it the
+# program stops at once with "Illegal instruction".
+if [ "$(uname -m)" = x86_64 ] && ! grep -qwm1 avx2 /proc/cpuinfo; then
+    echo "This processor has no AVX2, so this server can't do AI work, and can't hand out the Linux helper."
+    FEATURES="--no-default-features --features load-dynamic"
+fi
 CARGO_TARGET_DIR=$BUILD cargo build --release --manifest-path "$SOURCE/Cargo.toml" $FEATURES
 
 echo "== Installing"

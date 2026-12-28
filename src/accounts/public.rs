@@ -57,6 +57,11 @@ impl Accounts {
     pub(crate) fn public_url(&self) -> Option<String> {
         self.data().public.clone()
     }
+
+    /// The address of a tunnel on another machine, when the owner named one.
+    pub(crate) fn tunnel(&self) -> Option<IpAddr> {
+        self.data().tunnel
+    }
 }
 
 /// An address as typed, made into `scheme://host[:port]`. A bare name means https.
@@ -74,16 +79,34 @@ fn tidy(typed: &str) -> Result<Option<String>, Failure> {
     Ok(Some(format!("{scheme}://{host}")))
 }
 
+/// The tunnel's address as typed. Only a machine at home can be one, and this computer
+/// needs no naming.
+fn tidy_tunnel(typed: &str) -> Result<Option<IpAddr>, Failure> {
+    let typed = typed.trim().trim_start_matches('[').trim_end_matches(']');
+    if typed.is_empty() {
+        return Ok(None);
+    }
+    let address = typed.parse::<IpAddr>().ok().map(|a| a.to_canonical());
+    let address = address.filter(|a| crate::server::is_home(*a) && !a.is_loopback());
+    address.map(Some).ok_or_else(|| bad("The tunnel's address is its IP on your home network, such as 192.168.0.20."))
+}
+
 #[derive(Deserialize)]
 struct Address {
     url: String,
+    /// Left out, it stays as it is.
+    tunnel: Option<String>,
 }
 
 async fn set_public(State(app): State<Arc<App>>, Extension(who): Extension<Who>, Json(wanted): Json<Address>) -> Result<StatusCode, Failure> {
     who.only_owner()?;
     let public = tidy(&wanted.url)?;
+    let tunnel = wanted.tunnel.as_deref().map(tidy_tunnel).transpose()?;
     let mut data = app.accounts.data();
     data.public = public;
+    if let Some(tunnel) = tunnel {
+        data.tunnel = tunnel;
+    }
     app.accounts.keep(&data)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -164,6 +187,12 @@ mod tests {
         assert_eq!(tidy("  ").unwrap(), None);
         for wrong in ["ftp://a.b", "https://a.b/path", "https://user@a.b", "a b", "https://"] {
             assert!(tidy(wrong).is_err(), "{wrong}");
+        }
+        assert_eq!(tidy_tunnel(" 192.168.0.20 ").unwrap(), Some("192.168.0.20".parse().unwrap()));
+        assert_eq!(tidy_tunnel("::ffff:10.0.0.2").unwrap(), Some("10.0.0.2".parse().unwrap()));
+        assert_eq!(tidy_tunnel("").unwrap(), None);
+        for wrong in ["127.0.0.1", "::1", "8.8.8.8", "192.168.0.20:80", "tunnel.local"] {
+            assert!(tidy_tunnel(wrong).is_err(), "{wrong}");
         }
         assert_eq!(escaped("<a \"b\"&>"), "&lt;a &quot;b&quot;&amp;&gt;");
     }

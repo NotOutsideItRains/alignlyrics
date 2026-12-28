@@ -1549,12 +1549,13 @@ async fn guard(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, 
         let to = format!("{}{}", public.unwrap_or_default(), request.uri().path_and_query().map_or("/", |p| p.as_str()));
         return Redirect::permanent(&to).into_response();
     }
-    // A tunnel on this computer connects from it, but its visitors are not on it.
+    // A tunnel's visitors are not on this computer, or on the machine the tunnel runs on.
     let peer = if outside {
         let local = peer.is_none_or(|p| p.to_canonical().is_loopback());
-        // The visitor's address is believed only from a tunnel running here.
+        // The visitor's address is believed only from a tunnel running here, or the one the owner named.
+        let named = app.accounts.tunnel().is_some_and(|t| peer.is_some_and(|p| p.to_canonical() == t));
         let told = text(HeaderName::from_static("cf-connecting-ip")).and_then(|v| v.parse::<IpAddr>().ok());
-        let seen = told.filter(|t| local && !t.to_canonical().is_loopback()).or(peer.filter(|_| !local));
+        let seen = told.filter(|t| (local || named) && !t.to_canonical().is_loopback()).or(peer.filter(|_| !local));
         let seen = seen.unwrap_or(IpAddr::from([192, 0, 2, 1]));
         request.extensions_mut().insert(ConnectInfo(SocketAddr::new(seen, 0)));
         Some(seen)
@@ -2065,6 +2066,66 @@ mod tests {
         }
         assert_eq!(status("GET", "/api/songs/a.mp3/audio", &[host], &folder).await, StatusCode::OK);
         assert_eq!(status("GET", "/api/songs/..%2Fa.mp3/audio", &[host], &folder).await, StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A tunnel on another machine is believed about its visitors only once the owner names it,
+    /// and never counts as this computer.
+    #[tokio::test]
+    async fn believes_the_named_tunnel() {
+        let folder = std::env::temp_dir().join(format!("alignlyrics-tunnel-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let sources = Sources { undertow: String::new(), lrclib: String::new(), key_file: folder.join("no-key"), env: false, owner: None };
+        let (job, importing, watching, progress) = Default::default();
+        let deepl = DeepL { server: None, key_file: folder.join("no-deepl"), env: false };
+        let translator = Translator { file: folder.join("no-settings"), deepl, google: None, addresses: None };
+        let (accounts, cookie) = accounts(&folder);
+        let app = App { accounts, work: Default::default(), folder: folder.clone(), loose: None, models: folder.clone(), job, sources, translator, shared: Some(1), importing, watching, progress, redo: Default::default() };
+        let router = router(Arc::new(app));
+        let send = |method: &'static str, uri: &'static str, from: &'static str, visitor: Option<String>, body: String| {
+            let router = router.clone();
+            let cookie = cookie.clone();
+            async move {
+                let host = if visitor.is_some() { "music.example.com" } else { "127.0.0.1:1" };
+                let origin = if visitor.is_some() { "https://music.example.com" } else { "http://127.0.0.1:1" };
+                let mut request = Request::builder().method(method).uri(uri).header("host", host).header("origin", origin);
+                request = request.header("content-type", "application/json").header("cookie", cookie);
+                if let Some(visitor) = visitor {
+                    request = request.header("cf-connecting-ip", visitor).header("x-forwarded-proto", "https");
+                }
+                let mut request = request.body(Body::from(body)).unwrap();
+                request.extensions_mut().insert(ConnectInfo(SocketAddr::new(from.parse().unwrap(), 5000)));
+                let response = router.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
+                (status, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+        // More wrong tries than one address is allowed, each said to be from someone else.
+        let limited = |from: &'static str, round: u32| {
+            let send = &send;
+            async move {
+                let mut limited = false;
+                for i in 0..25 {
+                    let body = format!(r#"{{"username":"nobody{round}-{i}","password":"wrong-password"}}"#);
+                    let (status, _) = send("POST", "/api/account/login", from, Some(format!("203.0.{round}.{i}")), body).await;
+                    limited |= status == StatusCode::TOO_MANY_REQUESTS;
+                }
+                limited
+            }
+        };
+        let public = |tunnel: &str| format!(r#"{{"url":"music.example.com","tunnel":"{tunnel}"}}"#);
+        assert_eq!(send("PUT", "/api/account/public", "127.0.0.1", None, public("")).await.0, StatusCode::NO_CONTENT);
+        assert!(limited("192.168.0.20", 1).await, "an unnamed machine is one visitor whatever it says");
+        assert_eq!(send("PUT", "/api/account/public", "127.0.0.1", None, public("192.168.0.20")).await.0, StatusCode::NO_CONTENT);
+        assert!(!limited("192.168.0.20", 2).await, "the named tunnel's visitors count apart");
+        assert!(limited("192.168.0.21", 3).await, "another machine is still not believed");
+        for claimed in [None, Some("127.0.0.1".to_string()), Some("203.0.113.1".to_string())] {
+            let (status, said) = send("GET", "/api/account/session", "192.168.0.20", claimed.clone(), String::new()).await;
+            if status == StatusCode::OK {
+                assert!(said.contains(r#""here":false"#), "{claimed:?} {said}");
+            }
+        }
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

@@ -379,15 +379,17 @@ function profileCards(me) {
 }
 
 /** The owner's: where the page is reached from the internet. */
-function publicAddress(current) {
+function publicAddress(current, tunnel) {
   const url = field('Public address', { value: current ?? '', placeholder: 'https://music.example.com', autocapitalize: 'none', spellcheck: 'false' });
+  const from = field('Tunnel on another machine', { value: tunnel ?? '', placeholder: '192.168.0.20', autocapitalize: 'none', spellcheck: 'false' });
   return card(el('h2', {}, 'Public address'),
     el('p', {}, 'If you put AlignLyrics behind a tunnel such as cloudflared, type the address people open. Invite and credit links use it. Empty means home network only.'),
+    el('p', { class: 'hint' }, 'If cloudflared runs on a different machine at home, type that machine\u2019s IP, so each visitor counts separately. Only do this for a machine you control. Leave it empty when the tunnel runs next to AlignLyrics.'),
     form('Save address', async () => {
-      await call('/api/account/public', 'PUT', { url: url.input.value });
+      await call('/api/account/public', 'PUT', { url: url.input.value, tunnel: from.input.value });
       await start();
       toast('Address saved.');
-    }, url));
+    }, url, from));
 }
 
 /** The owner's switch for the page and API anyone can see. */
@@ -536,7 +538,7 @@ function profile(me, prices, now) {
     !helper && ownPc(),
     invites(),
     bots(),
-    me.owner && publicAddress(now.public),
+    me.owner && publicAddress(now.public, now.tunnel),
     me.owner && publicPage(),
     me.owner && processing(now.server_ai),
     ...profileCards(me)].filter(Boolean));

@@ -21,7 +21,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -134,6 +134,9 @@ struct Data {
     /// Where the page is reached from the internet.
     #[serde(default)]
     public: Option<String>,
+    /// A tunnel on another machine at home, believed about who its visitors are.
+    #[serde(default)]
+    tunnel: Option<IpAddr>,
     /// The owner switched off AI work on this computer.
     #[serde(default)]
     server_ai_off: bool,
@@ -595,6 +598,8 @@ struct Seen {
     prices: Prices,
     /// The address on the internet, told only to the owner, who sets it.
     public: Option<String>,
+    /// The trusted tunnel's address at home, also the owner's.
+    tunnel: Option<IpAddr>,
     /// Whether this computer does AI work itself.
     server_ai: bool,
     /// Whether another device can set up the first accounts with a code.
@@ -606,14 +611,16 @@ struct Seen {
 async fn session(State(app): State<Arc<App>>, peer: Option<Extension<ConnectInfo<SocketAddr>>>, headers: HeaderMap) -> Json<Seen> {
     let who = session_of(&headers).and_then(|t| app.accounts.who(&t));
     let set_up = app.accounts.set_up();
-    let public = who.as_ref().filter(|w| w.owner()).and_then(|_| app.accounts.public_url());
+    let owner = who.as_ref().is_some_and(|w| w.owner());
+    let public = owner.then(|| app.accounts.public_url()).flatten();
+    let tunnel = owner.then(|| app.accounts.tunnel()).flatten();
     let server_ai = app.accounts.server_ai();
     let setup_code = !set_up && app.accounts.setup_code.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     let data = app.accounts.data();
     let prices = data.prices;
     let sharing = who.as_ref().and_then(|w| app.accounts.own_sharing(&data, &w.id));
     let me = who.and_then(|w| data.accounts.iter().find(|a| a.id == w.id).map(|a| app.accounts.profile(&data, a)));
-    Json(Seen { set_up, here: from_here(peer.map(|Extension(p)| p.0)), me, prices, public, server_ai, setup_code, sharing })
+    Json(Seen { set_up, here: from_here(peer.map(|Extension(p)| p.0)), me, prices, public, tunnel, server_ai, setup_code, sharing })
 }
 
 #[derive(Deserialize)]

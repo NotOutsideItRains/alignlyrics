@@ -4,6 +4,8 @@
 
 Use a Debian 13 container. 4 GB of memory and 20 GB of disk plus your library is comfortable.
 Under Options > Features, tick Nesting.
+On a processor without AVX2 (many Celerons and Pentiums) the server is built without the AI engine: it
+can't do AI work or Automix beat matching, and can't hand out the Linux helper.
 
 1. On the Windows PC, close AlignLyrics and run `move-to-linux.bat`. It makes `%USERPROFILE%\alignlyrics-move`.
 2. Copy that folder to the server, for example with WinSCP.
