@@ -25,6 +25,7 @@ pub mod separate;
 pub mod server;
 pub mod deepl;
 pub mod details;
+pub mod eclipse;
 pub mod discord;
 pub mod ttml;
 pub mod translate;

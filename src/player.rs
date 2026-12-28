@@ -1145,10 +1145,10 @@ async fn find_video(State(app): State<Arc<App>>, UrlPath(id): UrlPath<String>, Q
             _ => {}
         }
         let report = |step| *app.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.clone(), step));
-        let found = match wanted.video.as_deref().and_then(video::id_of) {
-            Some(paired) => video::take(&paired, &song, &to, &report).map(|(found, _)| Some(found)),
-            None => video::find(&format!("{} - {}", wanted.artists, wanted.title), &song, &to, &report),
-        };
+        let link = crate::eclipse::saved(&app.sources.key_file);
+        let paired = wanted.video.as_deref().and_then(video::id_of);
+        let name = format!("{} - {}", wanted.artists, wanted.title);
+        let found = video::get(link.as_ref(), paired.as_deref(), &name, &song, &to, &report).map(|found| found.map(|(video, _)| video));
         *app.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let found = found.map_err(|e| fail(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
         let _ = std::fs::write(note, json!(found).to_string());

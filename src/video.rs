@@ -553,6 +553,77 @@ pub fn find(name: &str, song: &Path, to: &Path, report: Report) -> Result<Option
     }
 }
 
+/// Takes the music video Undertow has for the song, or None when it has none. The second value is
+/// false when its sound doesn't match the song, so it starts with the song rather than lined up.
+pub fn from_undertow(link: &crate::eclipse::Link, artists: &str, title: &str, song: &Path, to: &Path, report: Report) -> Result<Option<(Video, bool)>> {
+    step(report, "Asking Undertow for the video", None);
+    let ours = heard(song)?;
+    let length = ours.first().map_or(0, Vec::len) as f64 / RATE as f64;
+    let scratch = Scratch::new("undertow")?;
+    let full = scratch.0.join("full.mp4");
+    let Some(id) = link.fetch(artists, title, length, &full)? else { return Ok(None) };
+    step(report, "Comparing its sound with your song", None);
+    let (offset, matched) = line_up(&ours, &heard(&full)?);
+    // It comes with sound, which is never played.
+    let part = to.with_extension("part");
+    let done = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(&full)
+        .args(["-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"])
+        .arg(&part)
+        .output()
+        .context("Could not start ffmpeg. Install it and make sure it is on PATH.")?;
+    if !done.status.success() {
+        let _ = std::fs::remove_file(&part);
+        bail!("ffmpeg: {}", String::from_utf8_lossy(&done.stderr).trim());
+    }
+    std::fs::rename(&part, to)?;
+    let video = Video { id, title: format!("{artists} - {title}"), offset: if matched { offset } else { 0.0 }, nudge: 0.0 };
+    Ok(Some((video, matched)))
+}
+
+/// The music video for a song: from Undertow when there is an addon link, else from YouTube, where
+/// `paired` is the video YouTube Music gives the song. `name` is "Artist - Title". The second value
+/// is false when the video's sound doesn't match the song.
+pub fn get(
+    link: Option<&crate::eclipse::Link>,
+    paired: Option<&str>,
+    name: &str,
+    song: &Path,
+    to: &Path,
+    report: Report,
+) -> Result<Option<(Video, bool)>> {
+    let (artists, title) = unnumbered(name).split_once(" - ").unwrap_or(("", unnumbered(name)));
+    // One that doesn't match the song waits here, in case YouTube has nothing better.
+    let spare = to.with_extension("undertow");
+    let undertow = link.and_then(|link| {
+        from_undertow(link, artists, title, song, &spare, report).unwrap_or_else(|e| {
+            say!("No video from Undertow: {e:#}");
+            None
+        })
+    });
+    if let Some((video, true)) = undertow {
+        std::fs::rename(&spare, to)?;
+        return Ok(Some((video, true)));
+    }
+    let youtube = match paired {
+        Some(id) => take(id, song, to, report).map(|(video, matched)| Some((video, matched))),
+        None => find(name, song, to, report).map(|video| video.map(|video| (video, true))),
+    };
+    // Undertow's own, out of step, is better than none, and than a paired video that doesn't match.
+    match (youtube, undertow) {
+        (Ok(Some((video, true))), _) => {
+            let _ = std::fs::remove_file(&spare);
+            Ok(Some((video, true)))
+        }
+        (_, Some(spared)) => {
+            std::fs::rename(&spare, to)?;
+            Ok(Some(spared))
+        }
+        (youtube, None) => youtube,
+    }
+}
+
 /// Saves the video the user chose. The second value is false when its sound doesn't match the song,
 /// so it starts with the song rather than lined up to it.
 pub fn take(id: &str, song: &Path, to: &Path, report: Report) -> Result<(Video, bool)> {
