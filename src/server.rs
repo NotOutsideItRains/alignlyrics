@@ -1747,6 +1747,7 @@ fn router(app: Arc<App>) -> Router {
         .merge(crate::player::routes())
         .merge(crate::family::routes())
         .merge(crate::public::routes(app.clone()))
+        .merge(crate::legal::routes())
         .route("/api/songs/{song}/motion", get(motions))
         .route("/api/songs/{song}/motion/{kind}", get(show_motion).post(fetch_motion))
         .route("/api/motion", get(motion_settings).put(allow_motion))

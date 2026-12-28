@@ -131,7 +131,9 @@ async function join(code) {
       await call('/api/account/join', 'POST', { code, username: mine.username.input.value, name: mine.name.input.value, password: mine.password.input.value });
       spent();
       await enter();
-    }, mine.username, mine.name, mine.password)));
+    }, mine.username, mine.name, mine.password,
+    el('p', { class: 'hint' }, 'By creating an account you accept the ', el('a', { href: '/terms', target: '_blank' }, 'terms of use'),
+      ' and ', el('a', { href: '/privacy', target: '_blank' }, 'privacy policy'), ', and confirm you meet the minimum age in them.'))));
   mine.username.input.focus();
 }
 
@@ -392,6 +394,25 @@ function publicAddress(current, tunnel) {
     }, url, from));
 }
 
+/** The owner's: who the terms and privacy pages say to write to, and how old members must be. */
+function legalPages() {
+  const contact = field('Contact address', { maxlength: 200, placeholder: 'contact@example.com', autocapitalize: 'none', spellcheck: 'false', disabled: true });
+  const age = field('Youngest age', { type: 'number', min: 13, max: 21, required: true, disabled: true });
+  call('/api/account/legal').then((r) => r.json()).then((s) => {
+    contact.input.value = s.contact;
+    age.input.value = s.age;
+    contact.input.disabled = age.input.disabled = false;
+  }).catch((e) => toast(e.message));
+  return card(el('h2', {}, 'Terms and privacy'),
+    el('p', {}, 'Both pages are open to anyone and show this contact. Use an address you are happy to make public.'),
+    form('Save', async () => {
+      if (contact.input.disabled) throw new Error('Still loading. Try again in a moment.');
+      await call('/api/account/legal', 'PUT', { contact: contact.input.value, age: Number(age.input.value) });
+      toast('Saved.');
+    }, contact, age),
+    el('div', { class: 'row' }, el('a', { href: '/terms' }, 'Terms'), el('a', { href: '/privacy' }, 'Privacy')));
+}
+
 /** The owner's switch for the page and API anyone can see. */
 function publicPage() {
   const box = el('input', { type: 'checkbox', disabled: true });
@@ -540,6 +561,7 @@ function profile(me, prices, now) {
     bots(),
     me.owner && publicAddress(now.public, now.tunnel),
     me.owner && publicPage(),
+    me.owner && legalPages(),
     me.owner && processing(now.server_ai),
     ...profileCards(me)].filter(Boolean));
 }
