@@ -7,13 +7,15 @@ import publicSvg from '@material-symbols/svg-400/rounded/public.svg';
 import lockSvg from '@material-symbols/svg-400/rounded/lock.svg';
 import playSvg from '@material-symbols/svg-400/rounded/play_arrow-fill.svg';
 import backSvg from '@material-symbols/svg-400/rounded/arrow_back.svg';
+import linkSvg from '@material-symbols/svg-400/rounded/link.svg';
+import linkOffSvg from '@material-symbols/svg-400/rounded/link_off.svg';
 import commentSvg from '@material-symbols/svg-400/rounded/comment.svg';
 import bellSvg from '@material-symbols/svg-400/rounded/notifications.svg';
 import peopleSvg from '@material-symbols/svg-400/rounded/group.svg';
 import { avatar, botTag, usedFor } from './me.js';
 import { figures, shownSwitch } from './sharing.js';
 
-const [favorite, favoriteFill, sound, muted, shared, only, play, back, talk, bell, group] = [favoriteSvg, favoriteFillSvg, soundSvg, mutedSvg, publicSvg, lockSvg, playSvg, backSvg, commentSvg, bellSvg, peopleSvg]
+const [favorite, favoriteFill, sound, muted, shared, only, play, back, talk, bell, group, linked, unlinked] = [favoriteSvg, favoriteFillSvg, soundSvg, mutedSvg, publicSvg, lockSvg, playSvg, backSvg, commentSvg, bellSvg, peopleSvg, linkSvg, linkOffSvg]
   .map((svg) => svg.replace('<svg ', '<svg fill="currentColor" aria-hidden="true" '));
 
 // Kept while the app is open, so sound stays as you last had it.
@@ -32,8 +34,9 @@ function icon(el, svg, label, onclick, extra = {}) {
 export function shareButton({ el, guard, call, toast, video, done, compact }) {
   const node = el('button', { class: compact ? 'vd-share' : 'fy-button fy-share', 'aria-pressed': String(video.shared) });
   const draw = () => {
-    node.innerHTML = video.shared ? shared : only;
-    node.append(el('span', {}, video.shared ? 'Shared' : 'Only you'));
+    node.innerHTML = video.shared ? group : only;
+    // "Shared" alone reads as open to the world, which only the public link is.
+    node.append(el('span', {}, video.shared ? (compact ? 'Shared here' : 'Here') : 'Only you'));
     node.setAttribute('aria-pressed', String(video.shared));
     node.title = video.shared ? 'Everyone signed in here can see it. Press to take it back.' : 'Press to share it with everyone signed in here.';
   };
@@ -48,6 +51,55 @@ export function shareButton({ el, guard, call, toast, video, done, compact }) {
 }
 
 const json = (body) => ({ method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+/** Plain http, as on a home network, has no clipboard to write to, so the older way is kept. */
+async function copy(input) {
+  try { await navigator.clipboard.writeText(input.value); return true; }
+  catch { input.select(); return document.execCommand('copy'); }
+}
+
+/** The public link of a video: anyone who has it can watch, with no account. */
+export function linkButton({ el, guard, call, toast, video, compact }) {
+  const node = el('button', { class: compact ? 'vd-share' : 'fy-button fy-share' });
+  const draw = () => {
+    node.innerHTML = video.linked ? linked : unlinked;
+    node.append(el('span', {}, video.linked ? (compact ? 'Public link on' : 'Public') : (compact ? 'Public link' : 'No link')));
+    node.setAttribute('aria-pressed', String(Boolean(video.linked)));
+    node.title = video.linked ? 'Anyone with the link can watch this.' : 'Make a link anyone can open, without an account.';
+  };
+  draw();
+  const set = async (on) => {
+    const found = await (await call(`${source(video)}/public`, json({ on }))).json();
+    video.linked = on;
+    draw();
+    return found;
+  };
+  const show = ({ url, local }) => {
+    const input = el('input', { class: 'field', readonly: true, value: url, 'aria-label': 'Public link', onfocus: (e) => e.target.select() });
+    const dialog = sheet(el, 'Public link',
+      el('p', {}, 'Anyone with this link can watch this video, without an account. It opens nothing else.'),
+      local && el('p', {}, 'No public address is set on the account page, so this link only works on your own network.'),
+      input,
+      el('m-button', { slot: 'actions', variant: 'text', onclick: guard(async () => {
+        await set(false);
+        dialog.close();
+        toast('The link no longer works.');
+      }) }, 'Turn off'),
+      el('m-button', { slot: 'actions', variant: 'filled', onclick: guard(async () => toast((await copy(input)) ? 'Link copied.' : 'Select the link and copy it.')) }, 'Copy'));
+  };
+  node.addEventListener('click', guard(async () => {
+    // The owner sees others' links only to close them.
+    if (!video.mine) {
+      if (video.linked) { await set(false); toast('The link no longer works.'); node.remove(); }
+      return;
+    }
+    if (video.linked) return show(await set(true));
+    const dialog = sheet(el, 'Make a public link?',
+      el('p', {}, 'Anyone who has the link can watch this video, with no account. You can turn it off again.'),
+      el('m-button', { slot: 'actions', variant: 'filled', onclick: guard(async () => { dialog.close(); show(await set(true)); }) }, 'Make link'));
+  }));
+  return node;
+}
 
 /** A Material sheet that goes when it is closed. */
 function sheet(el, headline, ...children) {
@@ -254,7 +306,8 @@ export function feed({ root, el, guard, call, toast, load, at, me, openProfile, 
         el('div', {}, heart, count),
         el('div', {}, talkButton, said),
         speakerButton,
-        video.mine && shareButton({ el, guard, call, toast, video })));
+        video.mine && shareButton({ el, guard, call, toast, video }),
+        video.mine && linkButton({ el, guard, call, toast, video })));
     function toggle() {
       if (clip.paused) start(entry); else clip.pause();
       node.classList.toggle('held', clip.paused);

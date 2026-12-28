@@ -419,7 +419,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .vd-grid li { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .vd-grid video { width: 100%; aspect-ratio: 9 / 16; object-fit: contain; border-radius: 20px; background: #000; }
 .vd-grid small { color: var(--soft); }
-.vd-grid .actions { display: flex; align-items: center; gap: 8px; }
+.vd-grid .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .vd-download { padding: 8px 16px; border-radius: 999px; background: var(--mtrl-sys-color-secondary-container); color: var(--mtrl-sys-color-on-secondary-container); text-decoration: none; font-weight: 600; }
 
 /* A video frame with its lyrics drawn by braccato or am-lyrics, at full size. */

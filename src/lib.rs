@@ -29,6 +29,7 @@ pub mod translate;
 pub mod video;
 pub mod youtube;
 pub mod library;
+pub mod links;
 pub mod lyrics;
 pub mod api;
 pub mod clip;

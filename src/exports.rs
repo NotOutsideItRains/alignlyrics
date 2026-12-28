@@ -174,6 +174,18 @@ pub(crate) struct Video {
     /// The accounts that like it.
     #[serde(default)]
     pub likes: Vec<String>,
+    /// The secret in its public link, while it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public: Option<String>,
+}
+
+pub(crate) fn file_of(folder: &Path, id: &str, ending: &str) -> PathBuf {
+    folder.join(FOLDER).join(format!("{id}.{ending}"))
+}
+
+/// The finished video with this id.
+pub(crate) fn one_of(folder: &Path, id: &str) -> Option<Video> {
+    info(&folder.join(FOLDER), checked(id).ok()?)
 }
 
 fn owners() -> String {
@@ -569,7 +581,7 @@ fn keep(export: &Export, mp4: &[u8]) -> anyhow::Result<()> {
     crate::say!("Video of \"{}\": done ({} KB)", export.wanted.song, mp4.len() >> 10);
     let Wanted { title, format, song, .. } = export.wanted.clone();
     let (by, size) = (export.account.clone(), mp4.len() as u64);
-    let video = Video { id: export.id.clone(), title, format, made: now(), size, by, song, shared: false, likes: Vec::new() };
+    let video = Video { id: export.id.clone(), title, format, made: now(), size, by, song, shared: false, likes: Vec::new(), public: None };
     std::fs::write(path.with_extension("json"), serde_json::to_string(&video)?)?;
     if let Some(charge) = &export.charge {
         charge.keep();
@@ -628,6 +640,7 @@ async fn remove(State(app): State<Arc<App>>, Extension(who): Extension<Who>, Url
     // The video first: if a player on the computer holds it open, nothing is half deleted.
     std::fs::remove_file(&path).map_err(failed)?;
     std::fs::remove_file(path.with_extension("json")).map_err(failed)?;
+    let _ = std::fs::remove_file(path.with_extension("jpg"));
     Ok(StatusCode::NO_CONTENT)
 }
 

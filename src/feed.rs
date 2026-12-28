@@ -34,6 +34,8 @@ pub(crate) struct Shown {
     comments: usize,
     /// Whether you follow whoever made it.
     followed: bool,
+    /// Whether it has a public link. Said only to its maker and the owner.
+    linked: bool,
     /// None when the account that made it has been removed.
     by: Option<Public>,
 }
@@ -51,6 +53,7 @@ pub(crate) fn shown(app: &App, who: &Who, videos: Vec<Video>) -> Vec<Shown> {
             likes: v.likes.len(),
             comments: social.comments_on(&v.id),
             followed: social.follows(&who.id, &v.by),
+            linked: v.public.is_some() && (v.by == who.id || who.owner()),
             id: v.id,
             title: v.title,
             format: v.format,
@@ -256,7 +259,7 @@ mod tests {
 
     fn video(id: &str, title: &str, made: u64, by: &str, likes: &[&str]) -> Video {
         let likes = likes.iter().map(|l| l.to_string()).collect();
-        Video { id: id.into(), title: title.into(), format: "story".into(), made, size: 0, by: by.into(), song: String::new(), shared: true, likes }
+        Video { id: id.into(), title: title.into(), format: "story".into(), made, size: 0, by: by.into(), song: String::new(), shared: true, likes, public: None }
     }
 
     fn ids(videos: &[Video]) -> Vec<&str> {

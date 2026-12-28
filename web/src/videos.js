@@ -1,5 +1,5 @@
 // The videos made on the computer: the ones being made, and the finished ones.
-import { shareButton } from './feed.js';
+import { linkButton, shareButton } from './feed.js';
 import { thanks } from './me.js';
 const STAGES = { waiting: 'Waiting its turn', drawing: 'Drawing the video', encoding: 'Putting the sound under it' };
 
@@ -32,7 +32,9 @@ export function videos({ root, el, guard, call, ask, toast, owner }) {
       el('video', { src: source, controls: true, preload: 'metadata', playsinline: true }),
       el('b', {}, v.title),
       el('small', {}, `${v.format === 'card' ? 'Card' : 'Story'}, ${(v.size / 1048576).toFixed(1)} MB, ${when}${v.mine || !v.by ? '' : `, by ${v.by.name}`}`),
-      v.mine && shareButton({ el, guard, call, toast, video: v, compact: true }),
+      el('div', { class: 'actions' },
+        v.mine && shareButton({ el, guard, call, toast, video: v, compact: true }),
+        (v.mine || v.linked) && linkButton({ el, guard, call, toast, video: v, compact: true })),
       el('div', { class: 'actions' },
         el('a', { class: 'vd-download', href: `${source}?download=1`, download: '' }, 'Download'),
         owner && el('m-button', { variant: 'text', size: 's', onclick: guard(async () => {

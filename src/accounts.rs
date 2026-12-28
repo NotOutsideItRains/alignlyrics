@@ -955,7 +955,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
 
 /// What can be asked for without being signed in: the sign-in page and what it is made of.
 pub(crate) fn open_to_all(path: &str) -> bool {
-    invites::OPEN.contains(&path) || public::open(path) || crate::public::open(path) || matches!(
+    invites::OPEN.contains(&path) || public::open(path) || crate::public::open(path) || crate::links::open(path) || matches!(
         path,
         "/account.js" | "/account.css" | "/font.woff2"
             | "/api/account/session" | "/api/account/setup" | "/api/account/login" | "/api/account/logout"

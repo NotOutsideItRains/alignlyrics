@@ -1740,6 +1740,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/songs/{song}/art", get(art))
         .merge(crate::exports::routes())
         .merge(crate::feed::routes())
+        .merge(crate::links::routes())
         .merge(crate::work::routes())
         .merge(crate::social::routes())
         .merge(crate::details::routes())
