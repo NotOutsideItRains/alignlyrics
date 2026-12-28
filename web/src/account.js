@@ -252,7 +252,7 @@ function bots() {
           show(bot.name, made.key);
         }),
         action('Remove bot', async () => {
-          if (!confirm(`Remove ${bot.name}? Its key, computers and credits go with it.`)) return;
+          if (!confirm(`Remove ${bot.name}? Its key, computers, credits, videos and everything it posted go with it. This can't be undone.`)) return;
           await call(at, 'DELETE');
           key.replaceChildren();
           await draw();
@@ -636,7 +636,7 @@ function person(account) {
       await change({ password: secret.input.value }, 'Password set.');
     }, secret),
     !account.owner && account.role === 'user' && el('div', { class: 'row' }, action('Remove account', async () => {
-      if (!confirm(`Remove ${account.name}'s account? Their saved keys and cookies are deleted. Songs they added stay.`)) return;
+      if (!confirm(`Remove ${account.name}'s account? This also deletes their videos and public links, comments, likes, follows, saved keys and cookies, lent computers and bots. It can't be undone. Songs, lyrics and fixes they added stay, without their name.`)) return;
       await call(`/api/admin/accounts/${account.id}`, 'DELETE');
       await start();
     }, 'text')));

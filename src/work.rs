@@ -337,6 +337,25 @@ pub(crate) fn wrote(song: &Path, by: &str) {
     }
 }
 
+/// Takes removed accounts' names off the songs: who synced them, wrote their TTML or added them.
+/// Said to be someone removed rather than forgotten, or they would pass for the owner's.
+pub(crate) fn erase(folder: &Path, gone: &[String]) {
+    let removed = crate::erase::REMOVED;
+    for song in crate::library::songs_in(folder) {
+        if let Some(mut mark) = synced(&song).filter(|m| gone.contains(&m.by)) {
+            mark.by = removed.into();
+            let _ = std::fs::write(beside(&song, SYNCED), serde_json::to_vec(&mark).unwrap_or_default());
+        }
+        if gone.contains(&author(&song)) {
+            wrote(&song, removed);
+        }
+        let added = std::fs::read_to_string(beside(&song, ADDED)).ok().and_then(|t| serde_json::from_str::<Added>(&t).ok());
+        if added.is_some_and(|a| gone.contains(&a.by)) {
+            note(&song, removed);
+        }
+    }
+}
+
 /* ---------- Asking for work ---------- */
 
 /// Has the work done: at once here when that can be, and otherwise in its turn.

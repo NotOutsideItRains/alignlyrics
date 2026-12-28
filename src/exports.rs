@@ -437,6 +437,45 @@ pub(crate) fn forget(id: &str) {
     queue().all.retain(|e| e.id != id);
 }
 
+/// Deletes the videos these accounts made, with their public links, and takes their likes off
+/// everyone else's. Gives the ids of the videos that went.
+pub(crate) fn erase(folder: &Path, gone: &[String]) -> Vec<String> {
+    queue().all.retain(|e| !gone.contains(&e.account));
+    let _one = EDITING.lock().unwrap_or_else(|e| e.into_inner());
+    let folder = folder.join(FOLDER);
+    let mut went = Vec::new();
+    let entries = folder.read_dir().into_iter().flatten().flatten();
+    for path in entries.map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")) {
+        let read = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Video>(&t).ok());
+        let Some(mut video) = read else { continue };
+        if gone.contains(&video.by) {
+            // The details last: without them the video would pass for no one's and be missed.
+            let mut left = false;
+            for ending in ["mp4", "jpg"] {
+                let file = path.with_extension(ending);
+                if let Err(e) = std::fs::remove_file(&file) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        crate::say!("Could not delete {}: {e}", file.display());
+                        left = true;
+                    }
+                }
+            }
+            if left {
+                // Still there, so at least nothing opens it.
+                (video.public, video.shared) = (None, false);
+                let _ = serde_json::to_string(&video).map(|text| std::fs::write(&path, text));
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+            went.push(video.id);
+        } else if video.likes.iter().any(|by| gone.contains(by)) {
+            video.likes.retain(|by| !gone.contains(by));
+            let _ = serde_json::to_string(&video).map(|text| std::fs::write(&path, text));
+        }
+    }
+    went
+}
+
 /* ---------- On a lent PC ---------- */
 
 fn back_to_waiting(e: &mut Export) {

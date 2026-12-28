@@ -12,6 +12,7 @@ pub mod gpu;
 pub mod ctc;
 pub mod decoder;
 pub mod legal;
+pub mod erase;
 pub mod lexicon;
 #[macro_use]
 pub mod log;

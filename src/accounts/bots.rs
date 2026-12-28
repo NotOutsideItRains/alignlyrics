@@ -284,20 +284,19 @@ async fn rekey(State(app): State<Arc<App>>, Extension(who): Extension<Who>, UrlP
 
 async fn remove(State(app): State<Arc<App>>, Extension(who): Extension<Who>, UrlPath(id): UrlPath<String>) -> Result<StatusCode, Failure> {
     only_person(&app, &who)?;
-    let computers = app.accounts.computers(&id);
-    {
+    let gone = vec![id.clone()];
+    let computers = {
         let mut data = app.accounts.data();
         data.mine(&id, &who)?;
-        data.accounts.retain(|a| a.id != id);
-        data.computers.retain(|c| c.account != id);
-        data.pending.retain(|p| p.account != id);
+        let computers = data.forget(&gone);
         app.accounts.keep(&data)?;
-    }
-    computers.iter().for_each(|pc| app.work.release(&id, &pc.id));
-    app.work.forget(&id);
-    let _ = std::fs::remove_dir_all(app.accounts.home(&id));
-    let _ = std::fs::remove_file(app.accounts.picture_file(&id));
-    Ok(StatusCode::NO_CONTENT)
+        computers
+    };
+    blocking(move || {
+        crate::erase::accounts(&app, &gone, &computers);
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 async fn set_picture(State(app): State<Arc<App>>, Extension(who): Extension<Who>, UrlPath(id): UrlPath<String>, body: Bytes) -> Result<StatusCode, Failure> {

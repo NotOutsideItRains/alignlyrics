@@ -149,6 +149,16 @@ fn change<T>(app: &App, with: impl FnOnce(&mut Store) -> Result<T, Failure>) -> 
     Ok(out)
 }
 
+/// Takes removed accounts' names off the fixes they made. The fixes stay.
+pub(crate) fn erase(app: &App, gone: &[String]) -> Result<(), Failure> {
+    change(app, |store| {
+        for version in store.songs.iter_mut().flat_map(|e| &mut e.versions).filter(|v| gone.contains(&v.by)) {
+            version.by = crate::erase::REMOVED.into();
+        }
+        Ok(())
+    })
+}
+
 /// One line of text, cut to size: what one account writes is shown to the others.
 fn line(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_string()

@@ -51,6 +51,15 @@ impl Data {
         MONTHLY.saturating_sub(self.invites.iter().filter(taken).count())
     }
 
+    /// Their invites go. Where they used one, or a credit link, it still counts as used.
+    pub(super) fn forget_invites(&mut self, gone: &[String]) {
+        self.invites.retain(|i| !gone.contains(&i.by));
+        let used = self.invites.iter_mut().filter_map(|i| i.used_by.as_mut()).chain(self.links.iter_mut().flat_map(|l| l.used_by.iter_mut()));
+        for id in used.filter(|id| gone.contains(id)) {
+            *id = crate::erase::REMOVED.into();
+        }
+    }
+
     pub(super) fn invite(&self, code: &str, now: u64) -> Result<usize, Failure> {
         // An invite from an account that has since been removed is no good.
         let good = |i: &Invite| i.code == code && i.open(now) && self.accounts.iter().any(|a| a.id == i.by);

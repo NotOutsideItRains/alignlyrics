@@ -157,6 +157,23 @@ impl Data {
         self.accounts.iter().find(|a| a.id == *id).map(|a| a.name.clone())
     }
 
+    /// Takes accounts out of everything kept with them, giving the computers they had.
+    fn forget(&mut self, gone: &[String]) -> Vec<(String, String)> {
+        let computers = self.computers.iter().filter(|c| gone.contains(&c.account)).map(|c| (c.account.clone(), c.id.clone())).collect();
+        self.accounts.retain(|a| !gone.contains(&a.id));
+        self.sessions.retain(|_, s| !gone.contains(&s.account));
+        self.computers.retain(|c| !gone.contains(&c.account));
+        self.pending.retain(|p| !gone.contains(&p.account));
+        self.sharing.retain(|id, _| !gone.contains(id));
+        for account in &mut self.accounts {
+            if account.invited_by.as_ref().is_some_and(|by| gone.contains(by)) {
+                account.invited_by = None;
+            }
+        }
+        self.forget_invites(gone);
+        computers
+    }
+
     fn refund(&mut self, charge: u64) -> bool {
         let Some(at) = self.pending.iter().position(|p| p.id == charge) else { return false };
         let taken = self.pending.remove(at);
@@ -352,6 +369,10 @@ impl Accounts {
         let mut all: Vec<Public> = ids.iter().filter_map(|id| self.public(id)).collect();
         all.sort_by_key(|p| p.name.to_lowercase());
         all
+    }
+
+    pub(crate) fn drop_picture_of(&self, id: &str) {
+        let _ = std::fs::remove_file(self.picture_file(id));
     }
 
     fn set_up(&self) -> bool {
@@ -889,24 +910,22 @@ async fn remove(State(app): State<Arc<App>>, Extension(who): Extension<Who>, Url
     if id == OWNER || id == ADMIN {
         return Err(bad("The admin and the computer's owner can't be removed."));
     }
-    let mut data = app.accounts.data();
-    if data.account(&id).is_none() {
-        return Err(fail(StatusCode::NOT_FOUND, "No such account."));
-    }
-    // Their bots go with them.
-    let gone = data.family(&id);
-    data.accounts.retain(|a| !gone.contains(&a.id));
-    data.sessions.retain(|_, s| !gone.contains(&s.account));
-    data.computers.retain(|c| !gone.contains(&c.account));
-    data.pending.retain(|p| !gone.contains(&p.account));
-    data.sharing.retain(|id, _| !gone.contains(id));
-    app.accounts.keep(&data)?;
-    // Their keys, cookies and picture go with them. The songs they added stay.
-    for id in &gone {
-        let _ = std::fs::remove_dir_all(app.accounts.home(id));
-        let _ = std::fs::remove_file(app.accounts.picture_file(id));
-    }
-    Ok(StatusCode::NO_CONTENT)
+    let (gone, computers) = {
+        let mut data = app.accounts.data();
+        if data.account(&id).is_none() {
+            return Err(fail(StatusCode::NOT_FOUND, "No such account."));
+        }
+        // Their bots go with them.
+        let gone = data.family(&id);
+        let computers = data.forget(&gone);
+        app.accounts.keep(&data)?;
+        (gone, computers)
+    };
+    blocking(move || {
+        crate::erase::accounts(&app, &gone, &computers);
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 #[derive(Deserialize)]

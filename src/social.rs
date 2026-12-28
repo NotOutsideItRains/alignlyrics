@@ -159,6 +159,33 @@ fn change<T>(app: &App, with: impl FnOnce(&mut Social) -> Result<T, Failure>) ->
     Ok(out)
 }
 
+impl Social {
+    /// Everything by or about these accounts, and what was said under the videos that went.
+    fn erase(&mut self, gone: &[String], videos: &[String]) {
+        let left = |id: &String| !gone.contains(id);
+        self.follows.retain(|id, _| left(id));
+        self.follows.values_mut().for_each(|all| all.retain(left));
+        self.comments.retain(|video, _| !videos.contains(video));
+        self.comments.values_mut().for_each(|all| all.retain(|c| left(&c.by)));
+        self.notes.retain(|id, _| left(id));
+        let kept = |n: &Note| left(&n.by) && n.video.as_ref().is_none_or(|v| !videos.contains(v));
+        self.notes.values_mut().for_each(|all| all.retain(kept));
+        self.liked.retain(|id, _| left(id));
+        self.show_liked.retain(left);
+        self.share_playing.retain(left);
+    }
+}
+
+pub(crate) fn erase(app: &App, gone: &[String], videos: &[String]) -> Result<(), Failure> {
+    if let Some(playing) = PLAYING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        playing.retain(|id, _| !gone.contains(id));
+    }
+    change(app, |s| {
+        s.erase(gone, videos);
+        Ok(())
+    })
+}
+
 /// The maker of a video hears that someone liked it.
 pub(crate) fn liked_video(app: &App, who: &Who, video: &Video) -> Result<(), Failure> {
     change(app, |s| {
@@ -554,6 +581,29 @@ mod tests {
         social.tell("a", "comment", "b", Some("v"), None);
         social.tell("a", "like", "a", Some("v"), None);
         assert_eq!(social.notes["a"].len(), 3);
+    }
+
+    #[test]
+    fn a_removed_account_leaves_nothing_social() {
+        let mut social = Social::default();
+        for (from, to) in [("gone", "stays"), ("stays", "gone"), ("stays", "other")] {
+            social.follows.entry(from.into()).or_default().insert(to.into());
+        }
+        let said = |id, by: &str| Comment { id, by: by.into(), text: "hi".into(), at: 0 };
+        social.comments.insert("kept".into(), vec![said(1, "gone"), said(2, "stays")]);
+        social.comments.insert("theirs".into(), vec![said(3, "stays")]);
+        social.tell("stays", "follow", "gone", None, None);
+        social.tell("stays", "like", "other", Some("theirs"), None);
+        social.tell("stays", "like", "other", Some("kept"), None);
+        social.tell("gone", "follow", "stays", None, None);
+        social.show_liked.insert("gone".into());
+        social.liked.insert("gone".into(), Vec::new());
+        social.erase(&["gone".into()], &["theirs".into()]);
+        let left = serde_json::to_string(&social).unwrap();
+        assert!(!left.contains("gone") && !left.contains("theirs"), "{left}");
+        assert!(social.follows("stays", "other"));
+        assert_eq!(social.comments["kept"].len(), 1);
+        assert_eq!(social.notes["stays"].len(), 1);
     }
 
     #[test]
