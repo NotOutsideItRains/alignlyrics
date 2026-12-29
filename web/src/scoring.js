@@ -129,7 +129,7 @@ function compare(notes, heard, late, from = 0, to = notes.length) {
  * `heard` maps a step of the song to the note the singer had then, 0 for silence. Only steps in
  * it count. `lines` are [{ start, end, text }], for naming the best and worst.
  */
-export function judge(notes, step, heard, lines = []) {
+export function judge(notes, step, heard, lines = [], least = 8) {
   // Microphones and speakers each delay by their own amount, so the best fit up to half a second counts.
   let best = null, late = 0;
   for (let k = 0; k <= Math.round(0.5 / step); k += 1) {
@@ -139,7 +139,7 @@ export function judge(notes, step, heard, lines = []) {
   }
   const { wanted, sang, earned, away, met } = best;
   const seconds = wanted * step;
-  if (seconds < 8) return { enough: false, seconds };
+  if (seconds < least) return { enough: false, seconds };
   const coverage = sang / wanted;
   const raw = sang ? earned / sang : 0;
   // Notes picked at random, or another song's, earn about CHANCE; a person who is this close
@@ -178,20 +178,58 @@ function wordMask(words, step, length) {
 }
 
 /**
- * Whether a song is mostly rapped: little of the time its words are being said holds a note for a
- * quarter of a second. `notes` is the track as the server gives it, `words` [{ start, end }].
+ * Which lines are rapped: ones where little of the time words are being said holds a note for a
+ * quarter of a second. Decided line by line, as plenty of songs rap a verse and sing the hook.
+ * `notes` is the track as the server gives it, `lines` [{ start, end, words }].
  */
-export function mostlyRap(notes, step, words) {
+export function rappedLines(notes, step, lines) {
   const long = Math.round(0.24 / step);
   const held = new Uint8Array(notes.length);
   for (let i = 0; i + long <= notes.length; i++) {
     const run = notes.slice(i, i + long);
     if (run.every(Boolean) && Math.max(...run) - Math.min(...run) <= 1) held.fill(1, i, i + long);
   }
-  const mask = wordMask(words, step, notes.length);
-  let said = 0, sung = 0;
-  for (let i = 0; i < notes.length; i++) if (mask[i]) [said, sung] = [said + 1, sung + held[i]];
-  return said > 0 && sung / said < 0.12;
+  const rapped = lines.map((line) => {
+    const mask = wordMask(line.words, step, notes.length);
+    let said = 0, sung = 0;
+    for (let i = Math.round(line.start / step); i < notes.length && i <= line.end / step; i++) if (mask[i]) [said, sung] = [said + 1, sung + held[i]];
+    return said > 0 && sung / said < 0.12;
+  });
+  // One line unlike both its neighbours is more likely misjudged than a change of style.
+  return rapped.map((rap, i) => (i && i + 1 < rapped.length && rapped[i - 1] === rapped[i + 1] ? rapped[i - 1] : rap));
+}
+
+/**
+ * The score for a whole run: pitch over the sung lines and rhythm over the rapped ones, each
+ * counted by how much of the song it was. `rapped` is rappedLines() of `lines`.
+ */
+export function judgeSong({ notes, step, heard, levels, lines, rapped }) {
+  const rap = lines.filter((_, i) => rapped[i]), sung = lines.filter((_, i) => !rapped[i]);
+  if (!rap.length) return judge(notes, step, heard, sung);
+  const words = rap.flatMap((line) => line.words);
+  if (!sung.length) return judgeRhythm(words, step, levels, rap);
+  const tune = [...notes];
+  for (const line of rap) tune.fill(0, Math.floor(line.start / step), Math.ceil(line.end / step));
+  const pitch = judge(tune, step, heard, sung, 3), rhythm = judgeRhythm(words, step, levels, rap, { skip: sung, least: 3 });
+  const parts = [pitch, rhythm].filter((part) => part.enough);
+  const seconds = parts.reduce((sum, part) => sum + part.seconds, 0);
+  if (seconds < 8) return { enough: false, seconds };
+  if (parts.length === 1) return parts[0];
+  const mix = (name) => Math.round(parts.reduce((sum, part) => sum + part[name] * part.seconds, 0) / seconds);
+  const rated = parts.flatMap((part) => [part.best, part.worst]).filter(Boolean).sort((a, b) => b.worth - a.worth);
+  return {
+    enough: true,
+    seconds,
+    mixed: true,
+    rap: rhythm.seconds > pitch.seconds,
+    score: mix('score'),
+    coverage: mix('coverage'),
+    pitch: pitch.pitch,
+    rhythm: rhythm.rhythm,
+    lean: 0,
+    best: rated[0] ?? null,
+    worst: rated.length > 1 ? rated[rated.length - 1] : null,
+  };
 }
 
 /** How loud each step was, as 0 (nothing) to 1 (the singer's ordinary voice), whatever their mic's gain. */
@@ -225,15 +263,17 @@ function together(a, b) {
  * The score for a rapped song: whether the singer's voice starts and stops where the words do.
  * `levels` maps a step of the song to how loud the mic was then.
  */
-export function judgeRhythm(words, step, levels, lines = []) {
+export function judgeRhythm(words, step, levels, lines = [], { skip = [], least = 8 } = {}) {
   const length = Math.ceil(words.reduce((end, w) => Math.max(end, w.end), 0) / step) + 100;
   const mask = wordMask(words, step, length);
   // The stretches around words: an instrumental break says nothing about anyone's timing.
   const near = wordMask(words.map((w) => ({ start: Math.max(0, w.start - 1.5), end: w.end + 1.5 })), step, length);
   const voice = voiceOf(levels);
+  // Nor do the sung lines, where a voice is wanted for other reasons.
+  for (const line of skip) near.fill(0, Math.floor(line.start / step), Math.ceil(line.end / step));
   const at = [...levels.keys()].filter((i) => i >= 0 && i < length && near[i]).sort((a, b) => a - b);
   const seconds = at.filter((i) => mask[i]).length * step;
-  if (seconds < 8) return { enough: false, seconds };
+  if (seconds < least) return { enough: false, seconds };
   const wanted = smooth(at.map((i) => mask[i]));
   // The mic is behind the music by its own delay; the lane allows for 7 steps of it.
   let best = -Infinity, late = 0;
