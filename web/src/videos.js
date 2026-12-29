@@ -31,7 +31,7 @@ export function videos({ root, el, guard, call, ask, toast, owner }) {
     return el('li', {},
       el('video', { src: source, controls: true, preload: 'metadata', playsinline: true }),
       el('b', {}, v.title),
-      el('small', {}, `${v.format === 'card' ? 'Card' : 'Story'}, ${(v.size / 1048576).toFixed(1)} MB, ${when}${v.mine || !v.by ? '' : `, by ${v.by.name}`}`),
+      el('small', {}, `${{ card: 'Card', wide: 'Karaoke, wide', tall: 'Karaoke, tall' }[v.format] ?? 'Story'}, ${(v.size / 1048576).toFixed(1)} MB, ${when}${v.mine || !v.by ? '' : `, by ${v.by.name}`}`),
       el('div', { class: 'actions' },
         v.mine && shareButton({ el, guard, call, toast, video: v, compact: true }),
         (v.mine || v.linked) && linkButton({ el, guard, call, toast, video: v, compact: true })),

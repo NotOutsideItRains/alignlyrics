@@ -64,11 +64,12 @@ fn read(body: &[u8]) -> Result<(Head, Vec<(&[u8], usize)>)> {
     Ok((head, frames))
 }
 
+/// One video is encoded at a time, on half the processor at most, so the computer stays usable.
+pub(crate) static BUSY: Mutex<()> = Mutex::new(());
+
 /// Makes the MP4 and returns its bytes.
 pub(crate) fn render(song: &Path, body: &[u8], over: Option<&Overlay>) -> Result<Vec<u8>> {
     let (head, frames) = read(body)?;
-    // One at a time, on half the processor at most, so the computer stays usable.
-    static BUSY: Mutex<()> = Mutex::new(());
     let _held = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 8)).to_string();
 

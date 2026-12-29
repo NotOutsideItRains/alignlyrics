@@ -23,6 +23,7 @@ pub mod pitch;
 pub mod roformer;
 pub mod romanian;
 pub mod separate;
+pub mod sing;
 pub mod server;
 pub mod deepl;
 pub mod details;

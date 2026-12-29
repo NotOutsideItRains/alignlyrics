@@ -1,20 +1,10 @@
-// The karaoke score: listens to the singer's microphone while the instrumental plays and rates it
+// The buttons under karaoke, and the score: listens to the singer's microphone while the instrumental plays and rates it
 // against the song's vocals. Off until asked for; the sound is worked through here in the page and
 // never sent or kept.
 import { cleanTtml } from './family.js';
 import { initial } from './me.js';
+import { button, dialog, make, reviewTake, startTake } from './record.js';
 import { clean, judgeSong, nearest, noteOf, off, rappedLines, remarks, verdict, voiceOf } from './scoring.js';
-
-const make = (tag, attrs = {}, ...children) => {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(attrs)) {
-    if (name.startsWith('on')) node.addEventListener(name.slice(2), value);
-    else if (value !== false && value !== undefined) node.setAttribute(name, value);
-  }
-  node.append(...children.filter((c) => c !== null && c !== false && c !== undefined));
-  return node;
-};
-const button = (text, variant, onclick) => make('m-button', { variant, onclick }, text);
 
 const seconds = (clock) => String(clock).split(':').reduce((sum, part) => sum * 60 + parseFloat(part), 0);
 
@@ -58,7 +48,7 @@ export function offerScore({ call, audio, file, alive }) {
   const source = audio.src;
   const song = `/api/songs/${encodeURIComponent(file)}`;
   const panel = make('div', { class: 'score-panel' });
-  let run = null, closed = false;
+  let run = null, closed = false, take = null;
   const here = () => alive() && audio.src === source;
 
   const me = { close() {
@@ -66,11 +56,14 @@ export function offerScore({ call, audio, file, alive }) {
     clearInterval(watching);
     run?.stop();
     run = null;
+    // Ends it, and what was sung so far is still offered.
+    take?.stop();
     panel.remove();
     if (shown === me) shown = null;
   } };
   shown = me;
   const watching = setInterval(() => {
+    if (take) return;
     if (here() && !(run && audio.ended)) return;
     const result = run?.result();
     const again = here();
@@ -83,8 +76,52 @@ export function offerScore({ call, audio, file, alive }) {
     if (result?.enough) report(result, again ? () => { audio.currentTime = 0; audio.play(); start(remembered()); } : null);
   }, 250);
 
-  const idle = () => panel.replaceChildren(button('🎤 Score me · Beta', 'filled', ask));
+  const idle = () => panel.replaceChildren(make('div', { class: 'score-idle' },
+    button('🎤 Score me · Beta', 'filled', ask), button('⏺ Record', 'filled', askRecord)));
   const remembered = () => localStorage.getItem('alignlyrics-score-speakers') === 'on';
+
+  const micless = () => {
+    if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) return false;
+    dialog('The mic needs a secure address', [
+      make('p', {}, 'Browsers only let a page hear the microphone over https, or on the computer running AlignLyrics (localhost). Open this server by its public https address to use it.'),
+    ], [['OK', 'filled']]);
+    return true;
+  };
+  const refused = (e) => (e.name === 'NotAllowedError' ? 'The microphone was not allowed. Allow it for this site in the browser, then try again.'
+    : e.name === 'NotFoundError' ? 'No microphone was found.' : e.message);
+
+  function askRecord() {
+    if (micless()) return;
+    if (!window.MediaRecorder) return dialog("Can't record here", [make('p', {}, "This browser can't record sound.")], [['OK', 'filled']]);
+    dialog('Record your take', [
+      make('p', {}, 'Your voice is recorded from where the song is now until you press Stop. It stays on this device unless you make a video of it.'),
+      make('p', {}, 'Headphones keep the music out of the recording.'),
+    ], [['Cancel', 'text'], ['On speakers', 'tonal', () => record(true)], ['Headphones on', 'filled', () => record(false)]]);
+  }
+
+  async function record(speakers) {
+    panel.replaceChildren(make('span', { class: 'score-say', role: 'status' }, 'Getting ready'));
+    let started = null, early = false;
+    try {
+      started = await startTake({ audio, speakers, ended: (made) => {
+        take = null;
+        early = true;
+        if (!closed && here()) idle();
+        // Or the song would carry on under the take being played back.
+        if (here()) audio.pause();
+        if (made) reviewTake({ call, file, take: made, again: !closed && here() ? () => { audio.currentTime = made.at; record(speakers); } : null });
+        else dialog('Nothing recorded', [make('p', {}, 'The take was too short.')], [['OK', 'filled']]);
+      } });
+    } catch (e) {
+      if (!closed) idle();
+      return dialog("Couldn't record", [make('p', {}, refused(e))], [['OK', 'filled']]);
+    }
+    if (early) return;
+    take = started;
+    if (closed || !here()) return take.stop();
+    panel.replaceChildren(make('div', { class: 'score-idle' },
+      make('span', { class: 'score-say take-on', role: 'status' }, '● Recording'), button('Stop', 'filled', () => take?.stop())));
+  }
 
   async function ask() {
     const [then, now] = await Promise.all([loadedAs, build()]);
@@ -95,11 +132,7 @@ export function offerScore({ call, audio, file, alive }) {
   }
 
   function askMic() {
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-      return dialog('The mic needs a secure address', [
-        make('p', {}, 'Browsers only let a page hear the microphone over https, or on the computer running AlignLyrics (localhost). Open this server by its public https address to be scored.'),
-      ], [['OK', 'filled']]);
-    }
+    if (micless()) return;
     dialog('Get your singing rated', [
       make('p', {}, "Your mic is compared with the song's vocals. It is worked out in this browser: nothing is recorded, sent or saved."),
       make('p', {}, 'Headphones give the fairest score. On speakers the music gets into the mic.'),
@@ -129,8 +162,7 @@ export function offerScore({ call, audio, file, alive }) {
       release();
       if (closed) return;
       idle();
-      dialog("Couldn't start the score", [make('p', {}, e.name === 'NotAllowedError' ? 'The microphone was not allowed. Allow it for this site in the browser, then try again.'
-        : e.name === 'NotFoundError' ? 'No microphone was found.' : e.message)], [['OK', 'filled']]);
+      dialog("Couldn't start the score", [make('p', {}, refused(e))], [['OK', 'filled']]);
     }
   }
 
@@ -401,19 +433,6 @@ function makeLane(canvas, ink, notes, blocks, step, singers) {
       picture(c, colour, face, here, y(place.note), radius, sung, away !== null && Math.abs(away) <= 0.8);
     });
   };
-}
-
-function dialog(title, body, actions) {
-  const box = make('dialog', { class: 'score-dialog' }, make('h2', {}, title), ...body,
-    make('div', { class: 'score-actions' }, ...actions.map(([text, variant, then]) => button(text, variant, () => {
-      box.close();
-      then?.();
-    }))));
-  box.addEventListener('close', () => box.remove());
-  // Escape closes this, not karaoke.
-  box.addEventListener('keydown', (e) => e.stopPropagation());
-  document.body.append(box);
-  box.showModal();
 }
 
 function report(result, again) {

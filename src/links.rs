@@ -68,7 +68,11 @@ fn base(app: &App, headers: &HeaderMap) -> String {
 
 fn html(video: &Video, address: &str, explicit: bool, ai: bool) -> String {
     let (title, address) = (escaped(&video.title), escaped(address));
-    let (width, height) = if video.format == "card" { (1080, 1632) } else { (1080, 1920) };
+    let (width, height) = match video.format.as_str() {
+        "card" => (1080, 1632),
+        "wide" => (1920, 1080),
+        _ => (1080, 1920),
+    };
     let marks = [(explicit, "Explicit"), (ai, "AI-made music")]
         .into_iter()
         .filter(|(on, _)| *on)

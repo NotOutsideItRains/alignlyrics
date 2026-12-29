@@ -117,6 +117,9 @@ pub struct Export {
     why: Option<String>,
     #[serde(skip)]
     over: Option<crate::family::Overlay>,
+    /// A karaoke video, which ffmpeg makes here with no browser and no lent PC.
+    #[serde(skip)]
+    karaoke: Option<Arc<crate::sing::Job>>,
 }
 
 #[derive(Default)]
@@ -308,6 +311,24 @@ fn open(export: &Export, profile: &Path) -> Result<Child, String> {
         .map_err(|e| format!("Could not start the browser that draws the video: {e}"))
 }
 
+fn sing(app: &App, export: &Export, job: &crate::sing::Job) {
+    let chosen = crate::details::Fixes::load(app).song(&export.source).and_then(|f| f.cover.clone());
+    let cover = chosen.and_then(|c| crate::details::cover_file(app, &c));
+    let made = crate::sing::render(&export.source, job, cover, |percent| change(&export.id, |e| e.percent = percent));
+    let filed = made.and_then(|mp4| match mp4 {
+        Some(mp4) => keep(export, &mp4),
+        // Cancelled.
+        None => Ok(()),
+    });
+    match filed {
+        Ok(()) => {
+            let took = export.began.map_or(Duration::ZERO, |at| at.elapsed());
+            app.accounts.shared_work(accounts::OWNER, &export.account, took);
+        }
+        Err(e) => stop(&export.id, format!("{e:#}")),
+    }
+}
+
 /// Makes the waiting videos one after another, then ends. One that a lent PC is free to take is left to it.
 fn work(app: Arc<App>) {
     loop {
@@ -315,7 +336,7 @@ fn work(app: Arc<App>) {
             // Asked before the queue is locked: the work queue is always locked first.
             let lent = app.work.video_pcs();
             let mut queue = queue();
-            let ours = |e: &&mut Export| e.stage == "waiting" && (e.over.is_some() || e.wanted.picture || lent.iter().all(|pc| e.refused.contains(pc)));
+            let ours = |e: &&mut Export| e.stage == "waiting" && (e.over.is_some() || e.wanted.picture || e.karaoke.is_some() || lent.iter().all(|pc| e.refused.contains(pc)));
             let Some(next) = queue.all.iter_mut().find(ours) else {
                 queue.working = false;
                 return;
@@ -327,6 +348,10 @@ fn work(app: Arc<App>) {
         };
         crate::say!("Video of \"{}\" ({}, {}): drawing", export.wanted.song, export.wanted.format, export.wanted.style);
         let profile = std::env::temp_dir().join(format!("alignlyrics-browser-{}", export.id));
+        if let Some(job) = &export.karaoke {
+            sing(&app, &export, job);
+            continue;
+        }
         match open(&export, &profile) {
             Err(why) => stop(&export.id, why),
             Ok(mut child) if live(&export) => {
@@ -406,6 +431,32 @@ pub(crate) fn enqueue(app: &Arc<App>, who: Who, mut wanted: Wanted, port: u16, c
         return Err(fail(StatusCode::BAD_REQUEST, "That isn't a video that can be made."));
     }
     wanted.title = wanted.title.chars().filter(|c| !c.is_control()).take(120).collect();
+    queued(app, who, wanted, source, port, charge, None)
+}
+
+/// Asks for a karaoke video. What is sent is a short JSON header, then the recording if there is one.
+async fn sung(State(app): State<Arc<App>>, Extension(who): Extension<Who>, body: Bytes) -> Result<StatusCode, Failure> {
+    blocking(move || {
+        let bad = |e: anyhow::Error| fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        let (head, sound) = crate::sing::read(&body).map_err(bad)?;
+        let source = app.song(&head.song)?;
+        if crate::family::karaoke_track(&source).is_none() {
+            return Err(fail(StatusCode::CONFLICT, "Turn Karaoke on for this song first."));
+        }
+        let wanted = Wanted {
+            song: head.song.clone(), format: head.shape.clone(), first: 0, last: 0, motion: String::new(), brand: true,
+            tiktok: false, silent: false, title: head.title.clone(), style: classic(), theme: String::new(),
+            lang: String::new(), mask: Vec::new(), sound: None, picture: false,
+        };
+        let job = Arc::new(crate::sing::Job::new(head, sound).map_err(bad)?);
+        let charge = app.accounts.charge(&who, Work::Video)?;
+        queued(&app, who, wanted, source, 0, charge, Some(job))?;
+        Ok(StatusCode::ACCEPTED)
+    })
+    .await
+}
+
+fn queued(app: &Arc<App>, who: Who, wanted: Wanted, source: PathBuf, port: u16, charge: Option<Arc<Charge>>, karaoke: Option<Arc<crate::sing::Job>>) -> Result<String, Failure> {
     let mut name = [0u8; 8];
     getrandom::fill(&mut name).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let id = format!("{:x}{:016x}", now(), u64::from_le_bytes(name));
@@ -425,7 +476,7 @@ pub(crate) fn enqueue(app: &Arc<App>, who: Who, mut wanted: Wanted, port: u16, c
         let (account, pass) = (who.id, accounts::random(24)?);
         let (holder, refused, by) = (None, Vec::new(), None);
         let over = crate::family::Overlay::chosen(app, &account, wanted.sound.as_deref());
-        queue.all.push(Export { over, id: id.clone(), wanted, stage: "waiting", percent: 0, error: None, folder, source, port, heard: None, account, pass, charge, holder, began: None, refused, by, why: None });
+        queue.all.push(Export { over, id: id.clone(), wanted, stage: "waiting", percent: 0, error: None, folder, source, port, heard: None, account, pass, charge, holder, began: None, refused, by, why: None, karaoke });
     }
     start(app);
     Ok(id)
@@ -518,7 +569,7 @@ pub(crate) fn holding(account: &str, pc: &str) -> usize {
 /// Gives a lent PC the oldest waiting video it hasn't failed at.
 pub(crate) fn take(account: &str, pc: &str, by: serde_json::Value) -> Option<serde_json::Value> {
     let mut queue = queue();
-    let e = queue.all.iter_mut().find(|e| e.stage == "waiting" && e.over.is_none() && !e.wanted.picture && !e.refused.iter().any(|r| r == pc))?;
+    let e = queue.all.iter_mut().find(|e| e.stage == "waiting" && e.over.is_none() && e.karaoke.is_none() && !e.wanted.picture && !e.refused.iter().any(|r| r == pc))?;
     (e.stage, e.holder, e.heard) = ("drawing", Some((account.into(), pc.into())), Some(Instant::now()));
     e.began = e.heard;
     // Nothing to thank yourself for.
@@ -578,7 +629,7 @@ pub(crate) fn hand_in(id: &str, account: &str, mp4: &[u8]) -> anyhow::Result<()>
 async fn waiting(State(app): State<Arc<App>>, Extension(who): Extension<Who>) -> Json<Vec<Export>> {
     let mut all: Vec<Export> = queue().all.iter().filter(|e| e.account == who.id || who.owner()).cloned().collect();
     // Outside the lock: the work queue is always locked first.
-    for e in all.iter_mut().filter(|e| e.stage == "waiting" && e.over.is_none() && !e.wanted.picture && e.account == who.id) {
+    for e in all.iter_mut().filter(|e| e.stage == "waiting" && e.over.is_none() && e.karaoke.is_none() && !e.wanted.picture && e.account == who.id) {
         e.why = app.work.why(&app, &who.id, &e.refused, true);
     }
     Json(all)
@@ -733,6 +784,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/api/exports/{id}/progress", post(progress))
         .route("/api/exports/{id}/failed", post(gave_up))
         .route("/api/exports/{id}/frames", post(frames).layer(DefaultBodyLimit::max(512 * 1024 * 1024)))
+        .route("/api/karaoke-videos", post(sung).layer(DefaultBodyLimit::max(crate::sing::BIGGEST + 2 * 1024 * 1024)))
         .route("/api/videos", get(videos))
         .route("/api/videos/{id}", delete(remove).get(watch))
 }

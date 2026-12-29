@@ -6,6 +6,7 @@ import { THEMES, expressive } from './themes.js';
 import { LANGUAGES, listsFor, mask, maskTtml, swears } from './censor.js';
 import { cleanSound, familyOn, soundChoice, spansOf } from './family.js';
 import { STARRED, placeStickers, sticker, useStickers, writtenAs } from './stickers.js';
+import { askKaraokeVideo, karaokeLines } from './record.js';
 import logoSvg from './logo.svg';
 
 const FPS = 30, LONGEST = 90;
@@ -718,6 +719,40 @@ export function maker({ root, el, guard, toast, call, url, names, songs, ask, op
   const asPicture = el('m-button', { variant: 'outlined', size: 'm' }, 'Save image');
   const asVideo = el('m-button', { variant: 'filled', size: 'm' }, 'Make video');
 
+  // The whole song without its vocals, the words filling as they go: made by the computer, not drawn here.
+  const sing = el('m-button', { variant: 'tonal', size: 'm' }, 'Make karaoke video');
+  const singShape = el('select', { class: 'field', 'aria-label': 'Karaoke video shape' },
+    el('option', { value: 'wide' }, 'Wide, for a screen'), el('option', { value: 'tall' }, 'Tall, for a phone'));
+  sing.addEventListener('click', guard(async () => {
+    const of = song;
+    stop();
+    sing.setAttribute('disabled', '');
+    try {
+      const response = await call(url(of, 'karaoke'), { method: 'POST' });
+      if (response.status === 202) {
+        status.textContent = 'Separating the vocals first. This takes a couple of minutes.';
+        const about = `/api/job?song=${encodeURIComponent(of.file)}&karaoke=true`;
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const job = await (await call(about)).json();
+          if (closed) return;
+          if (job.song !== of.file) throw new Error('Separating was stopped.');
+          if (job.stage === 'failed') throw new Error(job.error);
+          if (job.stage === 'done') break;
+        }
+      }
+      // The words starred out above are starred here too; the song's sound has no vocals to censor.
+      const stars = hidden;
+      await askKaraokeVideo(call, { file: of.file, shape: singShape.value, lines: karaokeLines(text, (word) => (stars.size ? mask(word, stars) : word)) });
+      status.textContent = 'Your computer is making the karaoke video. You can leave this page.';
+      seeVideos.hidden = false;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      sing.removeAttribute('disabled');
+    }
+  }));
+
   const seeVideos = el('m-button', { variant: 'text', size: 's', hidden: true, onclick: guard(openVideos) }, 'Open Videos');
 
   root.replaceChildren(
@@ -739,6 +774,8 @@ export function maker({ root, el, guard, toast, call, url, names, songs, ask, op
       el('div', { class: 'mk-show' },
         canvas, holder, length,
         el('div', { class: 'actions' }, play, asPicture, asVideo),
+        el('div', { class: 'mk-sing' }, el('b', {}, 'Karaoke video'), el('p', {}, 'The whole song without its vocals. To sing on it yourself, open the song, press Karaoke, then Record.'),
+          el('div', { class: 'actions' }, singShape, sing)),
         status, seeVideos)));
 
   const chosen = () => lines.slice(first, last + 1);
