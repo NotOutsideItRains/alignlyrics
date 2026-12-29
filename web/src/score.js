@@ -3,7 +3,7 @@
 // never sent or kept.
 import { cleanTtml } from './family.js';
 import { initial } from './me.js';
-import { judge, noteOf, off, remarks, verdict } from './scoring.js';
+import { clean, judge, nearest, noteOf, off, remarks, verdict } from './scoring.js';
 
 const make = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag);
@@ -72,7 +72,7 @@ export function offerScore({ call, audio, file, alive }) {
     if (result?.enough) report(result, again ? () => { audio.currentTime = 0; audio.play(); start(remembered()); } : null);
   }, 250);
 
-  const idle = () => panel.replaceChildren(button('🎤 Score me', 'filled', ask));
+  const idle = () => panel.replaceChildren(button('🎤 Score me · Beta', 'filled', ask));
   const remembered = () => localStorage.getItem('alignlyrics-score-speakers') === 'on';
 
   function ask() {
@@ -115,7 +115,13 @@ export function offerScore({ call, audio, file, alive }) {
     }
   }
 
-  function listen(context, stream, { step, notes }, lines, me, release) {
+  function listen(context, stream, track, lines, me, release) {
+    const { step } = track;
+    // In semitones from here on, without the tracker's slips.
+    const notes = clean(track.notes.map((n) => n / 10));
+    // Where each dot is drawn, settled when it is sung so that it stays put.
+    const dots = new Map();
+    let height = notes.find(Boolean) ?? 60;
     const analyser = context.createAnalyser();
     analyser.fftSize = 4096;
     context.createMediaStreamSource(stream).connect(analyser);
@@ -135,7 +141,7 @@ export function offerScore({ call, audio, file, alive }) {
       else dialog('Not enough to judge', [make('p', {}, 'Sing through at least a few lines of vocals, then finish.')], [['OK', 'filled']]);
     })));
     // A list, so that a second singer is only another entry.
-    const lane = makeLane(canvas, getComputedStyle(panel), notes, step, [{ heard, face: faceOf(me) }]);
+    const lane = makeLane(canvas, getComputedStyle(panel), notes, step, [{ dots, face: faceOf(me) }]);
     const paint = () => {
       // About as far behind the music as a voice arrives, so the picture meets the note it sang.
       lane(audio.currentTime - LAG);
@@ -149,19 +155,29 @@ export function offerScore({ call, audio, file, alive }) {
       const now = Math.round(audio.currentTime / step);
       // Fill in the steps since the last look; after a jump, only this one.
       const from = last !== null && now > last && now - last < 12 ? last + 1 : now;
-      for (let i = from; i <= now; i++) heard.set(i, sung);
+      for (let i = from; i <= now; i++) {
+        heard.set(i, sung);
+        // The note the voice was answering, in the octave of the song's.
+        const then = i - Math.round(LAG / step);
+        if (notes[then]) height = notes[then];
+        // Between notes it is the last one's octave, so a long gap can't walk the dots away.
+        if (sung) dots.set(i, height + off(sung, height));
+        else dots.delete(i);
+      }
       last = now;
 
-      const wanted = notes[now - Math.round(LAG / step)] / 10;
+      const then = now - Math.round(LAG / step);
+      const wanted = notes[then];
       quiet = sung ? 0 : quiet + (wanted ? 1 : 0);
       if (performance.now() - said > 250) {
         said = performance.now();
-        const away = sung && wanted ? off(sung, wanted) : null;
+        // Judged as the score is, so the two agree.
+        const away = sung && wanted ? nearest(notes, then, sung) : null;
         word.textContent = quiet > 250 ? "Can't hear you" : !wanted ? '…' : !sung ? 'Sing!' : Math.abs(away) <= 0.8 ? 'On it' : Math.abs(away) <= 2 ? (away > 0 ? 'A bit high' : 'A bit low') : away > 0 ? 'Too high' : 'Too low';
       }
     }, 40);
     return {
-      result: () => judge(notes.map((n) => n / 10), step, heard, lines),
+      result: () => judge(notes, step, heard, lines),
       stop() {
         clearInterval(timer);
         cancelAnimationFrame(frame);
@@ -197,12 +213,12 @@ function makeLane(canvas, ink, notes, step, singers) {
   const colour = (name) => ink.getPropertyValue(name).trim() || '#c6a';
   // The same height for a note all through the song, so bars don't jump about.
   const all = notes.filter(Boolean).sort((a, b) => a - b);
-  const low = (all[Math.floor(all.length * 0.03)] ?? 570) / 10 - 3, high = (all[Math.floor(all.length * 0.97)] ?? 690) / 10 + 3;
+  const low = (all[Math.floor(all.length * 0.03)] ?? 57) - 3, high = (all[Math.floor(all.length * 0.97)] ?? 69) + 3;
   // A run of the same note is one bar.
   const bars = [];
-  notes.forEach((n, i) => {
-    if (!n) return;
-    const note = n / 10, bar = bars[bars.length - 1];
+  notes.forEach((note, i) => {
+    if (!note) return;
+    const bar = bars[bars.length - 1];
     if (bar && i - bar.end <= 5 && Math.abs(note - bar.note) < 0.9) {
       bar.note += (note - bar.note) / (i - bar.from + 1);
       bar.end = i + 1;
@@ -237,28 +253,24 @@ function makeLane(canvas, ink, notes, step, singers) {
     }
     c.globalAlpha = 1;
 
-    singers.forEach(({ heard, face }, i) => {
+    singers.forEach(({ dots, face }, i) => {
       const place = places[i];
-      // A note drawn in the octave of the song's, as octaves don't count.
-      const drawn = (step_, sung) => {
-        const wanted = notes[step_] ? notes[step_] / 10 : place.note;
-        return wanted + off(sung, wanted);
-      };
       const now = Math.round((at + LAG) / step);
       c.fillStyle = colour('--score-trail');
       for (let j = Math.max(0, now - Math.round((SPAN * HERE) / step)); j < now; j++) {
-        const sung = heard.get(j);
-        if (!sung) continue;
+        const dot = dots.get(j);
+        if (dot === undefined) continue;
         c.beginPath();
-        c.arc(x(j * step - LAG), y(drawn(j - Math.round(LAG / step), sung)), 3, 0, 7);
+        c.arc(x(j * step - LAG), y(dot), 3, 0, 7);
         c.fill();
       }
-      let sung = 0;
-      for (let j = now; j > now - 6 && !sung; j--) sung = heard.get(j) ?? 0;
-      const wanted = notes[Math.round(at / step)] / 10;
-      if (sung) place.note += (drawn(Math.round(at / step), sung) - place.note) * 0.3;
+      let dot;
+      for (let j = now; j > now - 6 && dot === undefined; j--) dot = dots.get(j);
+      const sung = dot !== undefined;
+      if (sung) place.note += (dot - place.note) * 0.3;
       const top = y(place.note);
-      const on = sung && wanted && Math.abs(off(sung, wanted)) <= 0.8;
+      const away = sung ? nearest(notes, Math.round(at / step), dot) : null;
+      const on = away !== null && Math.abs(away) <= 0.8;
       c.save();
       c.globalAlpha = sung ? 1 : 0.5;
       c.beginPath();
