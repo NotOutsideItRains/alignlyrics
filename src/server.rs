@@ -977,8 +977,23 @@ async fn vocals(State(app): State<Arc<App>>, UrlPath(song): UrlPath<String>, req
     file(&app, &song, Some(VOCALS), request).await
 }
 
-async fn instrumental(State(app): State<Arc<App>>, UrlPath(song): UrlPath<String>, request: Request) -> Result<Response, Failure> {
-    file(&app, &song, Some(INSTRUMENTAL), request).await
+#[derive(Deserialize)]
+struct InKey {
+    /// Semitones up, or down if negative.
+    #[serde(default)]
+    key: i8,
+}
+
+async fn instrumental(State(app): State<Arc<App>>, UrlPath(song): UrlPath<String>, Query(in_key): Query<InKey>, request: Request) -> Result<Response, Failure> {
+    if in_key.key == 0 {
+        return file(&app, &song, Some(INSTRUMENTAL), request).await;
+    }
+    let track = beside(&app.song(&song)?, INSTRUMENTAL);
+    let moved = blocking(move || crate::key::shifted(&track, in_key.key).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))).await?;
+    match ServeFile::new(moved).oneshot(request).await {
+        Ok(response) => Ok(response.into_response()),
+        Err(never) => match never {},
+    }
 }
 
 #[derive(Serialize)]

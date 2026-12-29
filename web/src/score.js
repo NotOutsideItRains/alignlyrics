@@ -38,6 +38,8 @@ const build = () => fetch('/app.js', { method: 'HEAD' }).then((r) => (r.ok ? r.h
 const loadedAs = build();
 
 let shown = null;
+// Semitones either way; the computer takes no more.
+const FURTHEST = 6;
 
 /**
  * Puts the "Score me" button up while a karaoke track is in `audio`. It goes when `alive()` says
@@ -45,7 +47,9 @@ let shown = null;
  */
 export function offerScore({ call, audio, file, alive }) {
   shown?.close();
-  const source = audio.src;
+  let source = audio.src;
+  // Semitones the track is moved from the song's own key.
+  let key = 0, wanted = 0, moving = 0;
   const song = `/api/songs/${encodeURIComponent(file)}`;
   const panel = make('div', { class: 'score-panel' });
   let run = null, closed = false, take = null;
@@ -54,6 +58,7 @@ export function offerScore({ call, audio, file, alive }) {
   const me = { close() {
     closed = true;
     clearInterval(watching);
+    clearTimeout(moving);
     run?.stop();
     run = null;
     // Ends it, and what was sung so far is still offered.
@@ -76,8 +81,54 @@ export function offerScore({ call, audio, file, alive }) {
     if (result?.enough) report(result, again ? () => { audio.currentTime = 0; audio.play(); start(remembered()); } : null);
   }, 250);
 
-  const idle = () => panel.replaceChildren(make('div', { class: 'score-idle' },
-    button('🎤 Score me · Beta', 'filled', ask), button('⏺ Record', 'filled', askRecord)));
+  const idle = () => {
+    clearTimeout(moving);
+    wanted = key;
+    const shownKey = make('span', { role: 'status' });
+    const down = make('m-button', { variant: 'text', 'aria-label': 'Lower the key', onclick: () => pick(-1) }, '−');
+    const up = make('m-button', { variant: 'text', 'aria-label': 'Raise the key', onclick: () => pick(1) }, '+');
+    const label = () => {
+      shownKey.textContent = wanted ? `Key ${wanted > 0 ? '+' : '−'}${Math.abs(wanted)}` : 'Key';
+      down.toggleAttribute('disabled', wanted <= -FURTHEST);
+      up.toggleAttribute('disabled', wanted >= FURTHEST);
+    };
+    // Waits for the last press, so that three presses make one track.
+    function pick(by) {
+      wanted = Math.max(-FURTHEST, Math.min(FURTHEST, wanted + by));
+      label();
+      clearTimeout(moving);
+      if (wanted !== key) moving = setTimeout(changeKey, 700);
+    }
+    label();
+    panel.replaceChildren(make('div', { class: 'score-idle' },
+      make('div', { class: 'score-key' }, down, shownKey, up),
+      button('🎤 Score me · Beta', 'filled', ask), button('⏺ Record', 'filled', askRecord)));
+  };
+
+  /** Swaps in the track in the chosen key, carrying on from the same place. */
+  async function changeKey() {
+    const to = wanted, url = `${song}/instrumental${to ? `?key=${to}` : ''}`;
+    panel.replaceChildren(make('span', { class: 'score-say', role: 'status' }, 'Changing key…'));
+    try {
+      // The first time in a key, the computer makes the track, and the old one plays on meanwhile.
+      await call(url, { method: 'HEAD' });
+      if (closed || !here()) return;
+      const at = audio.currentTime, rate = audio.playbackRate, playing = !audio.paused;
+      audio.addEventListener('loadedmetadata', () => {
+        if (closed || !here()) return;
+        audio.currentTime = at;
+        audio.playbackRate = rate;
+        if (playing) audio.play().catch(() => {});
+      }, { once: true });
+      audio.src = url;
+      source = audio.src;
+      key = to;
+    } catch (e) {
+      if (closed) return;
+      dialog("Couldn't change the key", [make('p', {}, e.message)], [['OK', 'filled']]);
+    }
+    idle();
+  }
   const remembered = () => localStorage.getItem('alignlyrics-score-speakers') === 'on';
 
   const micless = () => {
@@ -109,7 +160,7 @@ export function offerScore({ call, audio, file, alive }) {
         if (!closed && here()) idle();
         // Or the song would carry on under the take being played back.
         if (here()) audio.pause();
-        if (made) reviewTake({ call, file, take: made, again: !closed && here() ? () => { audio.currentTime = made.at; record(speakers); } : null });
+        if (made) reviewTake({ call, file, take: { ...made, key }, again: !closed && here() ? () => { audio.currentTime = made.at; record(speakers); } : null });
         else dialog('Nothing recorded', [make('p', {}, 'The take was too short.')], [['OK', 'filled']]);
       } });
     } catch (e) {
@@ -156,7 +207,9 @@ export function offerScore({ call, audio, file, alive }) {
         call('/api/account/session').then((r) => r.json()).catch(() => null)]);
       await context.resume();
       if (closed || !here()) return release();
-      run = listen(context, stream, track, lyrics, session?.me, release);
+      // The tune to sing is the one in the key that is playing. Zero means no note.
+      const notes = track.notes.map((n) => (n ? n + key * 10 : 0));
+      run = listen(context, stream, { ...track, notes }, lyrics, session?.me, release);
       audio.play().catch(() => {});
     } catch (e) {
       release();

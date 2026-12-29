@@ -534,6 +534,8 @@ body.score-on #shell.karaoke .head { display: none; }
 .score-idle { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 /* A phone has no room for both beside the song's name, so they sit above the player. */
 @media (max-width: 700px) { .score-panel:not(.score-live) { top: auto; bottom: calc(150px + env(safe-area-inset-bottom)); } }
+.score-key { display: flex; align-items: center; border-radius: 999px; background: var(--mtrl-sys-color-surface-container-high, #222); color: var(--mtrl-sys-color-on-surface, #eee); box-shadow: 0 4px 16px #0005; }
+.score-key span { min-width: 3.5em; text-align: center; font-size: 14px; }
 .take-on { color: var(--mtrl-sys-color-error, #c00); }
 .take-row { display: grid; grid-template-columns: 6.5em 1fr 7.5em; align-items: center; gap: 8px; margin: 8px 0; text-align: start; font-size: 14px; }
 .take-row input { width: 100%; min-width: 0; accent-color: var(--mtrl-sys-color-primary, #c6a); }

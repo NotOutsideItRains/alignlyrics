@@ -132,7 +132,7 @@ export async function startTake({ audio, speakers, ended }) {
 
 /** What to do with a finished take: hear it, set it right, and make the video or keep the file. */
 export function reviewTake({ call, file, take, again }) {
-  const music = new Audio(`/api/songs/${encodeURIComponent(file)}/instrumental`);
+  const music = new Audio(`/api/songs/${encodeURIComponent(file)}/instrumental${take.key ? `?key=${take.key}` : ''}`);
   music.preload = 'auto';
   let context = null, voice = null, source = null, decoded = null, gain = null;
 

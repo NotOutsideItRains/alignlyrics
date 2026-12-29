@@ -54,6 +54,9 @@ struct Sung {
     /// How loud the voice and the music are.
     voice: f64,
     music: f64,
+    /// Semitones the karaoke track was moved while singing.
+    #[serde(default)]
+    key: i8,
 }
 
 /// A karaoke video waiting to be made.
@@ -97,7 +100,7 @@ pub(crate) fn read(body: &[u8]) -> Result<(Head, &[u8])> {
             ensure!(sound.len() <= BIGGEST, "That recording is too big.");
             ensure!(kind(sound).is_some(), "That isn't a recording this can read.");
             let level = |v: f64| (0.0..=4.0).contains(&v);
-            ensure!(time(s.at) && (0.1..=LONGEST).contains(&s.length) && (-2.0..=2.0).contains(&s.nudge) && level(s.voice) && level(s.music), "Bad recording settings.");
+            ensure!(time(s.at) && (0.1..=LONGEST).contains(&s.length) && (-2.0..=2.0).contains(&s.nudge) && level(s.voice) && level(s.music) && s.key.unsigned_abs() <= crate::key::MOST as u8, "Bad recording settings.");
         }
     }
     Ok((head, sound))
@@ -241,6 +244,8 @@ fn mixed(s: &Sung, start: f64) -> String {
 pub(crate) fn render(song: &Path, job: &Job, cover: Option<PathBuf>, mut progress: impl FnMut(u8) -> bool) -> Result<Option<Vec<u8>>> {
     let head = &job.head;
     let music = crate::family::karaoke_track(song).context("This song has no karaoke track. Turn Karaoke on for it once, then try again.")?;
+    // The music the singer heard.
+    let music = crate::key::shifted(&music, head.take.as_ref().map_or(0, |t| t.key))?;
     let wav = hound::WavReader::open(&music).context("Could not read the karaoke track.")?;
     let length = f64::from(wav.duration()) / f64::from(wav.spec().sample_rate);
     drop(wav);

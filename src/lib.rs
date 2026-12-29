@@ -35,6 +35,7 @@ pub mod translate;
 pub mod upload;
 pub mod video;
 pub mod youtube;
+pub mod key;
 pub mod library;
 pub mod links;
 pub mod lyrics;
