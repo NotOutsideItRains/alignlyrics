@@ -1825,6 +1825,7 @@ fn router(app: Arc<App>) -> Router {
         .merge(crate::work::routes())
         .merge(crate::social::routes())
         .merge(crate::details::routes())
+        .merge(crate::featured::routes())
         .merge(crate::player::routes())
         .merge(crate::family::routes())
         .merge(crate::public::routes(app.clone()))
@@ -2271,6 +2272,38 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_features_artists() {
+        let folder = std::env::temp_dir().join(format!("alignlyrics-featured-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (app, owner) = test_app(&folder);
+        let ask = |method: &str, uri: &str, cookie: &str, body: &str| {
+            let request = Request::builder().method(method).uri(uri).header("content-type", "application/json").header("host", "127.0.0.1:1").header("origin", "http://127.0.0.1:1").header("cookie", cookie);
+            let response = router(app.clone()).oneshot(request.body(Body::from(body.to_string())).unwrap());
+            async move {
+                let response = response.await.unwrap();
+                let status = response.status();
+                (status, String::from_utf8_lossy(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).into_owned())
+            }
+        };
+        let session = |id: &str| format!("{}={}", accounts::COOKIE, app.accounts.sign_in(id).unwrap());
+        let admin = session("admin");
+        assert_eq!(ask("POST", "/api/admin/accounts", &admin, r#"{"username":"friend","password":"password1"}"#).await.0, StatusCode::CREATED);
+        let friend: serde_json::Value = serde_json::from_str(&ask("GET", "/api/admin/accounts", &admin, "").await.1).unwrap();
+        let text = friend.to_string();
+        let friend = friend["accounts"].as_array().unwrap().iter().find(|a| a["username"] == "friend").unwrap_or_else(|| panic!("{text}"));
+        let member = session(friend["id"].as_str().unwrap());
+
+        let add = r#"{"name":"Tyler, The Creator","on":true}"#;
+        assert_eq!(ask("PUT", "/api/featured", &member, add).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(ask("PUT", "/api/featured", &admin, add).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(ask("GET", "/api/featured", &member, "").await.1, "[]");
+        assert_eq!(ask("PUT", "/api/featured", &owner, add).await.0, StatusCode::OK);
+        assert_eq!(ask("GET", "/api/featured", &member, "").await.1, r#"["Tyler, The Creator"]"#);
+        assert_eq!(ask("PUT", "/api/featured", &owner, r#"{"name":"tyler, the creator","on":false}"#).await.1, "[]");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[tokio::test]

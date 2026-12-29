@@ -539,3 +539,14 @@ body.score-on #shell.karaoke .head { display: none; }
 .score-parts, .score-line { color: var(--mtrl-sys-color-on-surface-variant, #bbb); }
 .score-line { overflow-wrap: anywhere; }
 .score-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 20px; }
+
+/* Featured artists: a row above the library, and the star beside their names. */
+.star { color: var(--primary); margin-left: .2em; }
+#featured { margin-bottom: 24px; }
+#featured h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+#featured ul { display: flex; gap: 16px; margin: 0; padding: 4px; overflow-x: auto; list-style: none; }
+#featured li { position: relative; flex: 0 0 104px; }
+#featured .card { align-items: center; text-align: center; }
+#featured .art, #featured .art img { border-radius: 50%; }
+#featured .card[aria-pressed="true"] b { color: var(--primary); }
+#featured m-icon-button { position: absolute; top: -4px; right: -4px; scale: .7; }

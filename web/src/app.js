@@ -28,6 +28,7 @@ import searchIconSvg from '@material-symbols/svg-400/rounded/search.svg';
 import addIconSvg from '@material-symbols/svg-400/rounded/add.svg';
 import backIconSvg from '@material-symbols/svg-400/rounded/arrow_back.svg';
 import moreIconSvg from '@material-symbols/svg-400/rounded/more_vert.svg';
+import unfeatureIcon from '@material-symbols/svg-400/rounded/close.svg';
 import playIconSvg from '@material-symbols/svg-400/rounded/play_arrow-fill.svg';
 import pauseIconSvg from '@material-symbols/svg-400/rounded/pause-fill.svg';
 import rewindIconSvg from '@material-symbols/svg-400/rounded/replay_5.svg';
@@ -52,6 +53,7 @@ import makerFillSvg from '@material-symbols/svg-400/rounded/movie-fill.svg';
 
 import { colorFrom } from './colors.js';
 import { tunePlayer } from './tune.js';
+import { credits, featured, isFeatured, namesIn, setFeatured, starred } from './featured.js';
 import { morph } from './morph.js';
 import { avatar, balance, keepSettingsApart, thanks, waiting } from './me.js';
 import { waitCard } from './waitcard.js';
@@ -256,11 +258,39 @@ function screen(id) {
 /* ---------- Library ---------- */
 
 async function loadSongs() {
-  songs = await json('/api/songs');
+  const [list, names] = await Promise.all([json('/api/songs'), json('/api/featured').catch(() => featured())]);
+  songs = list;
+  setFeatured(names);
   if (current) current = songs.find((s) => s.name === current.name && s.audio === current.audio) ?? songs.find((s) => s.name === current.name) ?? null;
 }
 
+/** Adds or takes off a featured artist. Only the owner is offered this, and only the owner may. */
+async function feature(name, on) {
+  setFeatured(await (await call('/api/featured', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, on }) })).json());
+  toast(on ? `${name} is featured.` : `${name} is no longer featured.`);
+}
+
+/** The featured artists above the library. Pressing one shows their songs; pressing again, all of them. */
+function drawFeatured() {
+  const box = $('#featured');
+  box.hidden = !featured().length;
+  const picked = $('#filter').value.trim().toLowerCase();
+  box.replaceChildren(el('h2', {}, 'Featured artists'), el('ul', {}, featured().map((name) => {
+    const own = songs.find((s) => s.cover && credits(names(s).artist, name));
+    const on = picked === name.toLowerCase();
+    return el('li', {},
+      el('button', { class: 'card', 'aria-pressed': String(on), onclick: () => { $('#filter').value = on ? '' : name; drawLibrary(); } },
+        art(name, own?.cover), el('b', {}, name)),
+      me?.owner && el('m-icon-button', { icon: unfeatureIcon, variant: 'tonal', 'aria-label': `Stop featuring ${name}`, title: 'Stop featuring', onclick: guard(async () => {
+        await feature(name, false);
+        if (on) $('#filter').value = '';
+        drawLibrary();
+      }) }));
+  })));
+}
+
 function drawLibrary() {
+  drawFeatured();
   const wanted = { all: () => true, mine: (s) => s.ttml_mine || s.synced_mine, own: (s) => s.ttml, made: (s) => s.aligned, todo: (s) => !s.ttml && !s.aligned }[filter];
   const q = $('#filter').value.trim().toLowerCase();
   const found = songs.filter((s) => wanted(s) && `${s.name} ${s.fixed?.artists ?? ''} ${s.fixed?.title ?? ''}`.toLowerCase().includes(q)).sort((a, b) => b.added - a.added);
@@ -273,7 +303,7 @@ function drawLibrary() {
     return el('li', { style: `--i: ${Math.min(i, 12)}` }, el('button', { class: 'card', onclick: guard(() => open(song)) },
       art(title, song.cover),
       el('b', {}, title, marks(song)),
-      artist && el('small', {}, artist),
+      artist && el('small', {}, starred(artist)),
       el('span', { class: `state${song.ttml || song.aligned ? '' : ' waiting'}` }, state)));
   }));
   const none = $('#none');
@@ -415,6 +445,9 @@ function build(keep) {
     phone.matches && song.audio && ['speed', `Speed: ${speed}×`],
     phone.matches && song.vocals && ['vocals', sound === 'vocals' ? 'Play the full song' : 'Play the vocals only'],
     ['renderer', `Show lyrics with ${otherRenderer()}`],
+    // Every name in the line can be featured, and any featured one that has a comma of its own.
+    ...(me?.owner ? [...new Set([...featured().filter((n) => credits(artist, n)), ...namesIn(artist)])]
+      .map((name) => [`feature:${name}`, isFeatured(name) ? `Stop featuring ${name}` : `Feature ${name}`]) : []),
     helper && song.local && ['save-server', 'Save this sync to the server'],
     me?.owner && ['remove', 'Remove from library'],
   ].filter((item) => item && item[1]);
@@ -434,7 +467,7 @@ function build(keep) {
       el('m-icon-button', { icon: backIcon, variant: 'tonal', 'aria-label': 'Back to library', onclick: guard(library) }),
       art(title, song.cover),
       el('div', { class: 'names' }, el('h2', {}, title, marks(song)),
-        (artist || song.fixed || song.ttml || song.aligned) && el('small', {}, [artist, song.fixed?.album, song.fixed?.year, whose(song)].filter(Boolean).join(' · '))),
+        (artist || song.fixed || song.ttml || song.aligned) && el('small', {}, [...starred(artist)].concat([song.fixed?.album, song.fixed?.year, whose(song)].filter(Boolean).flatMap((part, i) => (artist || i ? [' · ', part] : [part]))))),
       sources,
       !localOnly(song) && song.audio && (song.ttml || song.aligned || song.lyrics) && wide(button('Edit', () => edit(), 'text')),
       !localOnly(song) && (song.ttml || song.aligned) && wide(button(lang ? `Translation: ${lang}` : 'Translate', () => chooseLanguage(), 'text')),
@@ -857,6 +890,12 @@ async function act(what) {
   if (what.startsWith('save-')) {
     const [path, ending] = { 'save-ttml': ['generated', '.generated.ttml'], 'save-lrc': ['enhanced', '.enhanced.lrc'], 'save-own': ['ttml', '.ttml'] }[what];
     return el('a', { href: url(song, path), download: `${song.name}${ending}` }).click();
+  }
+  if (what.startsWith('feature:')) {
+    const name = what.slice('feature:'.length);
+    await feature(name, !isFeatured(name));
+    build();
+    return showLyrics(true);
   }
   if (what === 'remove') {
     if (!(await ask('Remove from library?', `"${song.name}" and its lyrics move to the _removed folder inside your songs folder.`, 'Remove'))) return;
@@ -1866,7 +1905,7 @@ function side(name) {
 }
 
 async function openTune() {
-  tune ??= tunePlayer({ el, call, toast, guard, ask, names, loadSongs, colorFrom, logo: tuneSvg, songs: () => songs,
+  tune ??= tunePlayer({ el, call, toast, guard, ask, feature, names, loadSongs, colorFrom, logo: tuneSvg, songs: () => songs,
     onPlaying: chip, me: () => me, openProfile, openVideo, back: (origin) => guard(toAlign)(origin), openInAlignLyrics: (file) => toAlign(null, file) });
   // Leaves the AlignLyrics side as if its library were showing.
   screen('library');

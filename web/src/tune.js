@@ -36,6 +36,7 @@ import { HELD_BACK, byWord, cleanSound, cleanText, cleanTtml, familyOn, holdsBac
 import { offerScore } from './score.js';
 
 // The icons take the colour of the text around them.
+import { isFeatured, starred } from './featured.js';
 const [homeIcon, homeFill, searchIcon, libraryIcon, libraryFill, settingsIcon, playIcon, pauseIcon, nextIcon, prevIcon, shuffleIcon, repeatIcon, repeatOneIcon, downIcon, backIcon, queueIcon, nextUpIcon, closeIcon, upIcon, leftIcon, rightIcon, lyricsIcon, listIcon, waveIcon, friendsIcon, friendsFill, likeIcon, likedIcon, sendIcon] = [
   homeIconSvg, homeFillSvg, searchIconSvg, libraryIconSvg, libraryFillSvg, settingsIconSvg, playIconSvg, pauseIconSvg, nextIconSvg, prevIconSvg, shuffleIconSvg, repeatIconSvg, repeatOneIconSvg, downIconSvg, backIconSvg, queueIconSvg, nextUpIconSvg, closeIconSvg, upIconSvg, leftIconSvg, rightIconSvg, lyricsIconSvg, listIconSvg, waveIconSvg, friendsIconSvg, friendsFillSvg, likeIconSvg, likedIconSvg, sendIconSvg,
 ].map((svg) => svg.replace('<svg ', '<svg fill="currentColor" '));
@@ -179,7 +180,7 @@ export function tunePlayer(app) {
       el('section', {}, el('h2', {}, 'Listening now'),
         social.friends.length ? el('ul', { class: 'tp-list' }, social.friends.map((f) => el('li', {},
           el('button', { class: 'tp-row', onclick: () => playTrack(f.track) },
-            art(f.track), el('span', {}, el('b', {}, f.track.title), el('small', {}, `${f.person.name} · ${f.track.artists}`))),
+            art(f.track), el('span', {}, el('b', {}, f.track.title), el('small', {}, `${f.person.name} · `, starred(f.track.artists)))),
           songActions({ kind: 'song', album: '', duration: null, ...f.track, file: f.track.file ?? undefined }))))
           : el('p', { class: 'tp-about' }, 'People you follow show up here while they play something, if they share it.')),
       el('section', {}, el('h2', {}, 'What others see'),
@@ -972,7 +973,7 @@ export function tunePlayer(app) {
   function queueList() {
     const row = (item, i) => el('li', { class: i === at ? 'on' : i < at ? 'done' : '' },
       el('button', { class: 'tp-row', 'aria-current': i === at ? 'true' : undefined, onclick: guard(() => { at = i; failures = 0; return load(true); }) },
-        art(item), el('span', {}, el('b', {}, item.title), el('small', {}, item.artists))),
+        art(item), el('span', {}, el('b', {}, item.title), el('small', {}, starred(item.artists)))),
       i > at + 1 && el('m-icon-button', { icon: upIcon, 'aria-label': `Move ${item.title} up`, onclick: () => { queue.splice(i - 1, 2, queue[i], queue[i - 1]); save(); drawNow(); replan(); } }),
       i !== at && el('m-icon-button', { icon: closeIcon, 'aria-label': `Remove ${item.title} from the queue`, onclick: () => { queue.splice(i, 1); if (i < at) { at--; loaded--; } save(); drawNow(); replan(); } }));
     return el('div', { class: 'tp-queue' },
@@ -1004,7 +1005,7 @@ export function tunePlayer(app) {
         el('div', { class: 'tp-tabs', role: 'tablist' }, pick('song', 'Song'), pick('lyrics', 'Lyrics'), pick('queue', 'Up next'))),
       el('div', { class: 'tp-song' },
         showing?.node ?? art(item),
-        el('div', { class: 'tp-names' }, el('h2', {}, item.title, mark(item)), el('p', {}, [item.artists, item.year].filter(Boolean).join(' · ')), el('small', { class: 'tp-quality tp-badge' }, ...quality()),
+        el('div', { class: 'tp-names' }, el('h2', {}, item.title, mark(item)), el('p', {}, starred(item.artists), item.year ? `${item.artists ? ' · ' : ''}${item.year}` : null), el('small', { class: 'tp-quality tp-badge' }, ...quality()),
           showing?.note && el('small', { class: 'tp-quality tp-clip-note', role: 'status' }, showing.note)),
         seeker(),
         transport(true),
@@ -1037,7 +1038,7 @@ export function tunePlayer(app) {
     const see = (which) => () => { tab = which; open(true); };
     bar.replaceChildren(
       el('button', { class: 'tp-row', 'aria-label': `Now playing: ${item.title}`, onclick: () => open(true) },
-        art(item), el('span', {}, el('b', {}, item.title, mark(item)), el('small', {}, loaded === at ? item.artists : 'Getting the audio'))),
+        art(item), el('span', {}, el('b', {}, item.title, mark(item)), el('small', {}, loaded === at ? starred(item.artists) : 'Getting the audio'))),
       el('div', { class: 'tp-middle' }, transport(false), seeker()),
       el('div', { class: 'tp-ends' },
         el('m-icon-button', { icon: lyricsIcon, 'aria-label': 'Lyrics', title: 'Lyrics', onclick: see('lyrics') }),
@@ -1109,7 +1110,7 @@ export function tunePlayer(app) {
       const songs = list.filter((s) => s.kind === 'song');
       return alone ? start([item]) : start(songs, songs.indexOf(item));
     }) },
-      numbered ? el('i', { class: 'tp-number' }, String(i + 1)) : art(item), el('span', {}, el('b', {}, item.title, mark(item)), el('small', {}, [item.artists, item.album].filter(Boolean).join(' · '))),
+      numbered ? el('i', { class: 'tp-number' }, String(i + 1)) : art(item), el('span', {}, el('b', {}, item.title, mark(item)), el('small', {}, starred(item.artists), item.album ? `${item.artists ? ' · ' : ''}${item.album}` : null)),
       item.duration ? el('time', {}, clock(item.duration)) : null),
     item.kind === 'song' && songActions(item))));
 
@@ -1118,7 +1119,7 @@ export function tunePlayer(app) {
 
   const tiles = (list) => el('ul', { class: 'tp-tiles' }, list.map((item) => el('li', {},
     el('button', { class: item.kind === 'artist' ? 'tp-tile round' : 'tp-tile', onclick: guard(() => choose(item)) },
-      art(item), el('b', {}, item.title), el('small', {}, item.artists)))));
+      art(item), el('b', {}, item.kind === 'artist' ? starred(item.title) : item.title), el('small', {}, starred(item.artists))))));
 
   /** A row that scrolls sideways, with arrows for a mouse. */
   const shelf = (title, list) => {
@@ -1190,8 +1191,13 @@ export function tunePlayer(app) {
       el('header', { class: 'tp-cover' }, portrait,
         el('div', {},
           el('small', {}, 'Artist'),
-          el('h1', {}, name),
+          el('h1', {}, starred(name)),
           found.listeners && el('small', {}, found.listeners),
+          app.me()?.owner ? el('div', { class: 'tp-go' }, el('m-button', { variant: isFeatured(name) ? 'filled' : 'tonal', 'aria-pressed': String(isFeatured(name)), onclick: guard(async () => {
+            await app.feature(name, !isFeatured(name));
+            drawBar();
+            return openArtist(item);
+          }) }, isFeatured(name) ? '★ Featured' : '☆ Feature')) : null,
           found.songs.length ? el('div', { class: 'tp-go' },
             el('m-button', { size: 'm', onclick: guard(() => start(found.songs)) }, 'Play top songs')) : null)),
       found.songs.length ? el('section', {}, el('h2', {}, 'Top songs'), rows(found.songs),
