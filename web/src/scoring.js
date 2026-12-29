@@ -77,10 +77,10 @@ export function clean(notes) {
   out.forEach((n, i) => {
     if (!n) return;
     const run = runs[runs.length - 1];
-    if (run && run.end === i && Math.abs(n - out[i - 1]) < 1) run.end = i + 1;
+    if (run && run.end === i && Math.abs(n - out[i - 1]) < 2) run.end = i + 1;
     else runs.push({ from: i, end: i + 1 });
   });
-  const solid = runs.filter((run) => run.end - run.from >= 5);
+  const solid = runs.filter((run) => run.end - run.from >= 3);
   const kept = new Array(out.length).fill(0);
   for (const run of solid) {
     if (run.end - run.from < 15) {
@@ -167,6 +167,117 @@ export function judge(notes, step, heard, lines = []) {
   };
 }
 
+/** 1 at each step a word is being said, a step short of its end so that words stay apart. */
+function wordMask(words, step, length) {
+  const mask = new Uint8Array(length);
+  for (const word of words) {
+    const from = Math.round(word.start / step);
+    mask.fill(1, from, Math.min(length, Math.max(from + 1, Math.round(word.end / step) - 1)));
+  }
+  return mask;
+}
+
+/**
+ * Whether a song is mostly rapped: little of the time its words are being said holds a note for a
+ * quarter of a second. `notes` is the track as the server gives it, `words` [{ start, end }].
+ */
+export function mostlyRap(notes, step, words) {
+  const long = Math.round(0.24 / step);
+  const held = new Uint8Array(notes.length);
+  for (let i = 0; i + long <= notes.length; i++) {
+    const run = notes.slice(i, i + long);
+    if (run.every(Boolean) && Math.max(...run) - Math.min(...run) <= 1) held.fill(1, i, i + long);
+  }
+  const mask = wordMask(words, step, notes.length);
+  let said = 0, sung = 0;
+  for (let i = 0; i < notes.length; i++) if (mask[i]) [said, sung] = [said + 1, sung + held[i]];
+  return said > 0 && sung / said < 0.12;
+}
+
+/** How loud each step was, as 0 (nothing) to 1 (the singer's ordinary voice), whatever their mic's gain. */
+export function voiceOf(levels) {
+  const sorted = [...levels.values()].sort((a, b) => a - b);
+  const loud = sorted[Math.floor(sorted.length * 0.9)] ?? 0;
+  const least = Math.max(0.012, loud * 0.12);
+  return (level) => (level > least ? Math.min(1, (level - least) / Math.max(1e-6, loud * 0.6 - least)) : 0);
+}
+
+const smooth = (list) => list.map((_, i) => {
+  let sum = 0;
+  for (let j = i - 3; j <= i + 3; j++) sum += list[j] ?? 0;
+  return sum / 7;
+});
+
+/** How closely two lists rise and fall together: 1 exactly, 0 not at all, as for a steady noise. */
+function together(a, b) {
+  const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
+  const ma = mean(a), mb = mean(b);
+  let both = 0, aa = 0, bb = 0;
+  for (let i = 0; i < a.length; i++) {
+    both += (a[i] - ma) * (b[i] - mb);
+    aa += (a[i] - ma) ** 2;
+    bb += (b[i] - mb) ** 2;
+  }
+  return aa > 1e-9 && bb > 1e-9 ? both / Math.sqrt(aa * bb) : 0;
+}
+
+/**
+ * The score for a rapped song: whether the singer's voice starts and stops where the words do.
+ * `levels` maps a step of the song to how loud the mic was then.
+ */
+export function judgeRhythm(words, step, levels, lines = []) {
+  const length = Math.ceil(words.reduce((end, w) => Math.max(end, w.end), 0) / step) + 100;
+  const mask = wordMask(words, step, length);
+  // The stretches around words: an instrumental break says nothing about anyone's timing.
+  const near = wordMask(words.map((w) => ({ start: Math.max(0, w.start - 1.5), end: w.end + 1.5 })), step, length);
+  const voice = voiceOf(levels);
+  const at = [...levels.keys()].filter((i) => i >= 0 && i < length && near[i]).sort((a, b) => a - b);
+  const seconds = at.filter((i) => mask[i]).length * step;
+  if (seconds < 8) return { enough: false, seconds };
+  const wanted = smooth(at.map((i) => mask[i]));
+  // The mic is behind the music by its own delay; the lane allows for 7 steps of it.
+  let best = -Infinity, late = 0;
+  for (let k = -5; k <= 30; k++) {
+    const r = together(smooth(at.map((i) => voice(levels.get(i + k) ?? 0))), wanted);
+    if (r > best) [best, late] = [r, k];
+  }
+  const on = (i) => voice(levels.get(i + late) ?? 0) > 0;
+  let said = 0, got = 0;
+  for (const word of words) {
+    const from = Math.round(word.start / step), to = Math.max(from + 1, Math.round(word.end / step));
+    let heard = 0, voiced = 0;
+    for (let i = from; i < to; i++) {
+      if (!levels.has(i + late)) continue;
+      heard++;
+      if (on(i)) voiced++;
+    }
+    if (!heard) continue;
+    said++;
+    if (voiced / heard > 0.3) got++;
+  }
+  const coverage = got / Math.max(1, said);
+  // Words from another part of the song would rise and fall with a voice by about 0.15; the song's
+  // own singer manages 0.75 or so.
+  const rhythm = Math.max(0, Math.min(1, (best - 0.15) / 0.55));
+  const rated = lines.map((line) => {
+    const inside = at.filter((i) => i * step >= line.start && i * step < line.end);
+    const right = inside.filter((i) => on(i) === Boolean(mask[i])).length;
+    return { text: line.text, seconds: inside.length * step, worth: right / Math.max(1, inside.length) };
+  }).filter((line) => line.seconds >= 1 && line.text).sort((a, b) => b.worth - a.worth);
+  return {
+    enough: true,
+    seconds,
+    rap: true,
+    score: Math.round(100 * rhythm * Math.sqrt(coverage)),
+    rhythm: Math.round(100 * rhythm),
+    coverage: Math.round(100 * coverage),
+    // Only where there was enough of a rhythm to be early or late with.
+    lean: rhythm < 0.3 ? 0 : late >= 18 ? 1 : late <= 0 ? -1 : 0,
+    best: rated.length > 1 ? rated[0] : null,
+    worst: rated.length > 1 ? rated[rated.length - 1] : null,
+  };
+}
+
 const VERDICTS = [
   [95, 'Suspiciously good', 'Either that was excellent or you held the mic up to the speaker.'],
   [85, 'Actually great', 'Annoyingly, there is nothing to roast here.'],
@@ -178,17 +289,36 @@ const VERDICTS = [
   [0, 'Evidence', 'Whatever that was, it was not this song.'],
 ];
 
+const BARS = [
+  [95, 'Suspiciously good', 'Either that was excellent or you held the mic up to the speaker.'],
+  [85, 'Actually great', 'Every bar landed. Annoying.'],
+  [70, 'Good', 'On beat often enough that people might nod along.'],
+  [55, 'Decent', 'The flow survived, mostly.'],
+  [40, 'Brave', 'You and the beat took turns.'],
+  [25, 'Rough', 'Some of those words arrived by post.'],
+  [10, 'Criminal', 'The beat went one way and you went another.'],
+  [0, 'Evidence', 'Whatever that was, it was not this flow.'],
+];
+
 /** The headline and the comment for a result. */
 export function verdict(result) {
   if (result.coverage < 8) return ['Silent treatment', 'You did not so much sing this as watch it happen.'];
-  const [, title, line] = VERDICTS.find(([least]) => result.score >= least);
+  const [, title, line] = (result.rap ? BARS : VERDICTS).find(([least]) => result.score >= least);
   return [title, line];
 }
 
 /** Plain remarks about what went wrong, or right. */
 export function remarks(result) {
   const said = [];
-  if (result.coverage < 60) said.push(`You sang for ${result.coverage}% of the singing parts. The rest was a committed silence.`);
+  if (result.coverage < 60) {
+    said.push(result.rap ? `You got in on ${result.coverage}% of the words. The rest went by without you.`
+      : `You sang for ${result.coverage}% of the singing parts. The rest was a committed silence.`);
+  }
+  if (result.rap) {
+    if (result.lean > 0) said.push('You were dragging behind the beat.');
+    if (result.lean < 0) said.push('You were rushing ahead of the beat.');
+    return said;
+  }
   if (result.lean > 0.4) said.push('You were mostly sharp. Aim a little lower.');
   if (result.lean < -0.4) said.push('You were mostly flat. Aim a little higher.');
   return said;

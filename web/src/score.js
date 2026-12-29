@@ -3,7 +3,7 @@
 // never sent or kept.
 import { cleanTtml } from './family.js';
 import { initial } from './me.js';
-import { clean, judge, nearest, noteOf, off, remarks, verdict } from './scoring.js';
+import { clean, judge, judgeRhythm, mostlyRap, nearest, noteOf, off, remarks, verdict, voiceOf } from './scoring.js';
 
 const make = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag);
@@ -18,22 +18,29 @@ const button = (text, variant, onclick) => make('m-button', { variant, onclick }
 
 const seconds = (clock) => String(clock).split(':').reduce((sum, part) => sum * 60 + parseFloat(part), 0);
 
-/** The lyrics' lines and when they are sung; none where the song has no timed lyrics. */
-async function linesOf(call, song) {
+/** The lyrics' lines and words and when they are sung; none where the song has no timed lyrics. */
+async function lyricsOf(call, song) {
   for (const kind of ['ttml', 'generated']) {
     try {
       const text = cleanTtml(await (await call(`${song}/${kind}`)).text());
       const doc = new DOMParser().parseFromString(text, 'application/xml');
-      const lines = [...doc.getElementsByTagName('p')].map((p) => {
+      const timed = (node, words) => ({ start: seconds(node.getAttribute('begin')), end: seconds(node.getAttribute('end')), text: words.replace(/\s+/g, ' ').trim() });
+      const lines = [], words = [];
+      for (const p of doc.getElementsByTagName('p')) {
         // A translation or romanisation sits inside the line and is not sung.
         const sung = p.cloneNode(true);
         for (const extra of [...sung.getElementsByTagName('span')]) if (/x-(translation|roman)/.test(extra.getAttribute('ttm:role') ?? '')) extra.remove();
-        return { start: seconds(p.getAttribute('begin')), end: seconds(p.getAttribute('end')), text: sung.textContent.replace(/\s+/g, ' ').trim() };
-      }).filter((line) => line.end > line.start);
-      if (lines.length) return lines;
+        const line = timed(p, sung.textContent);
+        if (!(line.end > line.start)) continue;
+        lines.push(line);
+        const own = [...sung.getElementsByTagName('span')].filter((s) => s.hasAttribute('begin') && !s.getElementsByTagName('span').length)
+          .map((s) => timed(s, s.textContent)).filter((word) => word.end > word.start);
+        words.push(...(own.length ? own : [line]));
+      }
+      if (lines.length) return { lines, words };
     } catch { /* The other kind may be there. */ }
   }
-  return [];
+  return { lines: [], words: [] };
 }
 
 let shown = null;
@@ -99,12 +106,12 @@ export function offerScore({ call, audio, file, alive }) {
       // Made during the tap, or a phone leaves it asleep.
       context = new AudioContext();
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: speakers, noiseSuppression: false, autoGainControl: false } });
-      const [track, lines, session] = await Promise.all([call(`${song}/tune`).then((r) => r.json()), linesOf(call, song),
+      const [track, lyrics, session] = await Promise.all([call(`${song}/tune`).then((r) => r.json()), lyricsOf(call, song),
         // Only for the picture, so a failure is not worth stopping for.
         call('/api/account/session').then((r) => r.json()).catch(() => null)]);
       await context.resume();
       if (closed || !here()) return release();
-      run = listen(context, stream, track, lines, session?.me, release);
+      run = listen(context, stream, track, lyrics, session?.me, release);
       audio.play().catch(() => {});
     } catch (e) {
       release();
@@ -115,10 +122,15 @@ export function offerScore({ call, audio, file, alive }) {
     }
   }
 
-  function listen(context, stream, track, lines, me, release) {
+  function listen(context, stream, track, { lines, words }, me, release) {
     const { step } = track;
-    // In semitones from here on, without the tracker's slips.
-    const notes = clean(track.notes.map((n) => n / 10));
+    // In semitones from here on.
+    const raw = track.notes.map((n) => n / 10);
+    // A rapped song has no tune to follow, so there the timing of the words is what counts.
+    const rap = mostlyRap(raw, step, words);
+    // Without the tracker's slips.
+    const notes = clean(raw);
+    const levels = new Map();
     // Where each dot is drawn, settled when it is sung so that it stays put.
     const dots = new Map();
     let height = notes.find(Boolean) ?? 60;
@@ -132,7 +144,8 @@ export function offerScore({ call, audio, file, alive }) {
     const word = make('b', { role: 'status' }, 'Sing!');
     panel.classList.add('score-live');
     document.body.classList.add('score-on');
-    panel.replaceChildren(canvas, make('div', { class: 'score-row' }, word, button('Finish', 'tonal', () => {
+    const why = rap ? make('small', {}, 'Mostly rap: scoring your rhythm, not your pitch') : null;
+    panel.replaceChildren(canvas, make('div', { class: 'score-row' }, word, why, button('Finish', 'tonal', () => {
       const result = run.result();
       run.stop();
       run = null;
@@ -141,7 +154,8 @@ export function offerScore({ call, audio, file, alive }) {
       else dialog('Not enough to judge', [make('p', {}, 'Sing through at least a few lines of vocals, then finish.')], [['OK', 'filled']]);
     })));
     // A list, so that a second singer is only another entry.
-    const lane = makeLane(canvas, getComputedStyle(panel), notes, step, [{ dots, face: faceOf(me) }]);
+    const lane = rap ? makeBeatLane(canvas, getComputedStyle(panel), words, step, [{ levels, face: faceOf(me) }])
+      : makeLane(canvas, getComputedStyle(panel), notes, step, [{ dots, face: faceOf(me) }]);
     const paint = () => {
       // About as far behind the music as a voice arrives, so the picture meets the note it sang.
       lane(audio.currentTime - LAG);
@@ -151,12 +165,18 @@ export function offerScore({ call, audio, file, alive }) {
     const timer = setInterval(() => {
       if (audio.paused || audio.seeking || audio.src !== source) { last = null; return; }
       analyser.getFloatTimeDomainData(samples);
-      const sung = noteOf(samples, context.sampleRate);
+      const sung = rap ? 0 : noteOf(samples, context.sampleRate);
+      // How loud the last 30 ms were, which is what rhythm is judged by.
+      let power = 0;
+      const recent = Math.round(context.sampleRate * 0.03);
+      for (let i = samples.length - recent; i < samples.length; i++) power += samples[i] ** 2;
+      const level = Math.sqrt(power / recent);
       const now = Math.round(audio.currentTime / step);
       // Fill in the steps since the last look; after a jump, only this one.
       const from = last !== null && now > last && now - last < 12 ? last + 1 : now;
       for (let i = from; i <= now; i++) {
         heard.set(i, sung);
+        levels.set(i, level);
         // The note the voice was answering, in the octave of the song's.
         const then = i - Math.round(LAG / step);
         if (notes[then]) height = notes[then];
@@ -166,6 +186,17 @@ export function offerScore({ call, audio, file, alive }) {
       }
       last = now;
 
+      if (rap) {
+        const moment = now * step - LAG;
+        const due = words.some((w) => moment >= w.start && moment < w.end);
+        const voiced = voiceOf(levels)(level) > 0;
+        quiet = voiced ? 0 : quiet + (due ? 1 : 0);
+        if (performance.now() - said > 250) {
+          said = performance.now();
+          word.textContent = quiet > 250 ? "Can't hear you" : due ? (voiced ? 'On it' : 'Jump in!') : voiced ? 'Not yet' : '\u2026';
+        }
+        return;
+      }
       const then = now - Math.round(LAG / step);
       const wanted = notes[then];
       quiet = sung ? 0 : quiet + (wanted ? 1 : 0);
@@ -177,7 +208,7 @@ export function offerScore({ call, audio, file, alive }) {
       }
     }, 40);
     return {
-      result: () => judge(notes, step, heard, lines),
+      result: () => (rap ? judgeRhythm(words, step, levels, lines) : judge(notes, step, heard, lines)),
       stop() {
         clearInterval(timer);
         cancelAnimationFrame(frame);
@@ -204,6 +235,102 @@ function faceOf(me) {
   return { picture, letter: initial(me ?? { username: '?' }) };
 }
 
+/** A singer's picture in the lane: faded while silent, ringed when they are on it. */
+function picture(c, colour, face, x, y, radius, voiced, on) {
+  c.save();
+  c.globalAlpha = voiced ? 1 : 0.5;
+  c.beginPath();
+  c.arc(x, y, radius, 0, 7);
+  c.fillStyle = colour('--score-voice');
+  c.fill();
+  c.clip();
+  if (face.picture.complete && face.picture.naturalWidth) {
+    // The middle square of it, as the account page shows it.
+    const side = Math.min(face.picture.naturalWidth, face.picture.naturalHeight);
+    c.drawImage(face.picture, (face.picture.naturalWidth - side) / 2, (face.picture.naturalHeight - side) / 2, side, side, x - radius, y - radius, radius * 2, radius * 2);
+  } else {
+    c.fillStyle = colour('--score-on-voice');
+    c.font = `700 ${radius}px system-ui, sans-serif`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(face.letter, x, y);
+  }
+  c.restore();
+  c.beginPath();
+  c.arc(x, y, radius + 1.5, 0, 7);
+  c.lineWidth = on ? 4 : 2;
+  c.strokeStyle = colour(on ? '--score-voice' : '--score-faint');
+  c.stroke();
+}
+
+/** Makes the canvas as sharp as the screen and clear; null while it has no size. */
+function ready(canvas, c) {
+  const ratio = devicePixelRatio || 1, width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return null;
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+  }
+  c.setTransform(ratio, 0, 0, ratio, 0, 0);
+  c.clearRect(0, 0, width, height);
+  return { width, height };
+}
+
+/**
+ * The lane for a rapped song: the words scroll past as blocks, each singer's picture jumps up to
+ * them when their voice is heard, and a trail underneath shows when it was.
+ */
+function makeBeatLane(canvas, ink, words, step, singers) {
+  const c = canvas.getContext('2d');
+  const colour = (name) => ink.getPropertyValue(name).trim() || '#c6a';
+  const places = singers.map(() => ({ up: 0 }));
+  return (at) => {
+    const size = ready(canvas, c);
+    if (!size) return;
+    const { width, height } = size;
+    const radius = Math.max(14, Math.min(22, height * 0.16)), tall = Math.max(22, height * 0.28);
+    const here = width * HERE, row = height * 0.24;
+    const x = (time) => here + ((time - at) / SPAN) * width;
+    c.fillStyle = colour('--score-faint');
+    c.fillRect(here - 1, 0, 2, height);
+    c.font = `600 ${Math.round(tall * 0.5)}px system-ui, sans-serif`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    for (const word of words) {
+      const from = x(word.start), to = x(word.end);
+      if (to < 0 || from > width) continue;
+      const now = from <= here && to >= here, wide = Math.max(4, to - from - 2);
+      c.globalAlpha = to < here ? 0.35 : 0.9;
+      c.fillStyle = colour(now ? '--score-voice' : '--score-note');
+      c.beginPath();
+      c.roundRect(from, row - tall / 2, wide, tall, Math.min(10, wide / 2));
+      c.fill();
+      // Only where it fits: fast words are told apart by their blocks alone.
+      if (c.measureText(word.text).width <= wide - 6) {
+        c.fillStyle = colour('--score-on-voice');
+        c.fillText(word.text, from + wide / 2, row);
+      }
+    }
+    c.globalAlpha = 1;
+    singers.forEach(({ levels, face }, i) => {
+      const voice = voiceOf(levels);
+      const now = Math.round((at + LAG) / step);
+      c.fillStyle = colour('--score-trail');
+      for (let j = Math.max(0, now - Math.round((SPAN * HERE) / step)); j < now; j++) {
+        const loud = voice(levels.get(j) ?? 0);
+        if (loud) c.fillRect(x(j * step - LAG), height - loud * height * 0.14 - 2, (step / SPAN) * width + 1, loud * height * 0.14 + 2);
+      }
+      let loud = 0;
+      for (let j = now; j > now - 4; j--) loud = Math.max(loud, voice(levels.get(j) ?? 0));
+      const due = words.some((w) => at >= w.start && at < w.end);
+      places[i].up += ((loud ? 1 : 0) - places[i].up) * 0.25;
+      // Down near the trail while silent, up under the words while heard.
+      const low = height * 0.82 - radius * 0.5, high = row + tall / 2 + radius + 3;
+      picture(c, colour, face, here, low + (high - low) * places[i].up, radius, loud > 0, loud > 0 && due);
+    });
+  };
+}
+
 /**
  * The live lane: the song's notes scroll past as bars, and each singer's picture rides up and down
  * with the note they sing, leaving a trail. Returns what draws it at a moment of the song.
@@ -227,14 +354,9 @@ function makeLane(canvas, ink, notes, step, singers) {
   const places = singers.map(() => ({ note: (low + high) / 2 }));
 
   return (at) => {
-    const ratio = devicePixelRatio || 1, width = canvas.clientWidth, height = canvas.clientHeight;
-    if (!width || !height) return;
-    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-      canvas.width = Math.round(width * ratio);
-      canvas.height = Math.round(height * ratio);
-    }
-    c.setTransform(ratio, 0, 0, ratio, 0, 0);
-    c.clearRect(0, 0, width, height);
+    const size = ready(canvas, c);
+    if (!size) return;
+    const { width, height } = size;
     const radius = Math.max(14, Math.min(24, height * 0.16)), thick = Math.max(8, height / (high - low) * 1.2);
     const here = width * HERE;
     const x = (time) => here + ((time - at) / SPAN) * width;
@@ -271,30 +393,7 @@ function makeLane(canvas, ink, notes, step, singers) {
       const top = y(place.note);
       const away = sung ? nearest(notes, Math.round(at / step), dot) : null;
       const on = away !== null && Math.abs(away) <= 0.8;
-      c.save();
-      c.globalAlpha = sung ? 1 : 0.5;
-      c.beginPath();
-      c.arc(here, top, radius, 0, 7);
-      c.fillStyle = colour('--score-voice');
-      c.fill();
-      c.clip();
-      if (face.picture.complete && face.picture.naturalWidth) {
-        // The middle square of it, as the account page shows it.
-        const side = Math.min(face.picture.naturalWidth, face.picture.naturalHeight);
-        c.drawImage(face.picture, (face.picture.naturalWidth - side) / 2, (face.picture.naturalHeight - side) / 2, side, side, here - radius, top - radius, radius * 2, radius * 2);
-      } else {
-        c.fillStyle = colour('--score-on-voice');
-        c.font = `700 ${radius}px system-ui, sans-serif`;
-        c.textAlign = 'center';
-        c.textBaseline = 'middle';
-        c.fillText(face.letter, here, top);
-      }
-      c.restore();
-      c.beginPath();
-      c.arc(here, top, radius + 1.5, 0, 7);
-      c.lineWidth = on ? 4 : 2;
-      c.strokeStyle = colour(on ? '--score-voice' : '--score-faint');
-      c.stroke();
+      picture(c, colour, face, here, top, radius, sung, on);
     });
   };
 }
@@ -317,7 +416,8 @@ function report(result, again) {
   dialog(title, [
     make('div', { class: 'score-big' }, String(result.score), make('small', {}, '/100')),
     make('p', {}, line),
-    make('p', { class: 'score-parts' }, `Pitch ${result.pitch}% · Sang ${result.coverage}% of the vocals`),
+    make('p', { class: 'score-parts' }, result.rap ? `Rhythm ${result.rhythm}% · In on ${result.coverage}% of the words · Mostly rap, so pitch isn't scored`
+      : `Pitch ${result.pitch}% · Sang ${result.coverage}% of the vocals`),
     ...remarks(result).map((text) => make('p', {}, text)),
     result.best && result.score >= 25 && result.best.worth > 0.5 && make('p', { class: 'score-line' }, make('b', {}, 'Best line: '), `“${result.best.text}”`),
     result.worst && result.coverage >= 8 && result.worst.worth < 0.6 && make('p', { class: 'score-line' }, make('b', {}, 'Worst line: '), `“${result.worst.text}”`),

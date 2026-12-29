@@ -39,7 +39,9 @@ const demo = document.querySelector('.demo');
 
 async function ask(path) {
   const response = await fetch(`/api/public/${path}`);
-  if (!response.ok) throw new Error((await response.text()) || `Request failed (${response.status})`);
+  // An HTML page here is an error page from something in between, such as Cloudflare.
+  const page = response.headers.get('content-type')?.includes('text/html');
+  if (!response.ok) throw new Error((!page && await response.text()) || `Request failed (${response.status})`);
   return response.json();
 }
 

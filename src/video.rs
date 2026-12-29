@@ -58,7 +58,15 @@ pub struct Video {
     /// Seconds the user added to that, to put the picture right by hand.
     #[serde(default)]
     pub nudge: f64,
+    /// The account whose room it takes, for one somebody uploaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
+
+/// The id of an uploaded video. Too short to be taken for a YouTube id.
+const UPLOADED: &str = "upload";
+/// The biggest saved copy of an uploaded video.
+const MOST_SAVED: &str = "1073741824";
 
 /// A search result worth a closer look.
 #[derive(Debug, Clone)]
@@ -543,7 +551,7 @@ pub fn find(name: &str, song: &Path, to: &Path, report: Report) -> Result<Option
                 return Ok(None);
             }
             save(&candidate.id, &scratch.0, to, report)?;
-            Ok(Some(Video { id: candidate.id.clone(), title, offset, nudge: 0.0 }))
+            Ok(Some(Video { id: candidate.id.clone(), title, offset, nudge: 0.0, by: None }))
         };
         tried += 1;
         match check() {
@@ -585,7 +593,7 @@ pub fn from_undertow(link: &crate::eclipse::Link, artists: &str, title: &str, so
         bail!("ffmpeg: {}", String::from_utf8_lossy(&done.stderr).trim());
     }
     std::fs::rename(&part, to)?;
-    let video = Video { id, title: format!("{artists} - {title}"), offset: if matched { offset } else { 0.0 }, nudge: 0.0 };
+    let video = Video { id, title: format!("{artists} - {title}"), offset: if matched { offset } else { 0.0 }, nudge: 0.0, by: None };
     Ok(Some((video, matched)))
 }
 
@@ -647,7 +655,66 @@ pub fn take(id: &str, song: &Path, to: &Path, report: Report) -> Result<(Video, 
     download(id, "wa[protocol^=http]/wa/ba", &sound, &|p| step(report, compare, Some(p)))?;
     let (offset, matched) = line_up(&heard(song)?, &heard(&sound)?);
     save(id, &scratch.0, to, report)?;
-    Ok((Video { id: id.to_string(), title, offset: if matched { offset } else { 0.0 }, nudge: 0.0 }, matched))
+    Ok((Video { id: id.to_string(), title, offset: if matched { offset } else { 0.0 }, nudge: 0.0, by: None }, matched))
+}
+
+/// The ffmpeg format of an uploaded file, by how it starts: MP4 and MOV, or WebM and MKV. Anything
+/// else is not handed to ffmpeg, which would open it as whatever it looked like.
+pub(crate) fn upload_kind(start: &[u8]) -> Option<&'static str> {
+    if start.get(4..8) == Some(b"ftyp") {
+        Some("mov")
+    } else if start.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        Some("matroska")
+    } else {
+        None
+    }
+}
+
+/// ffmpeg reading a stranger's file: as that one format, and nothing but files on this computer.
+fn reading(kind: &str, from: &Path) -> Command {
+    let mut command = Command::new("ffmpeg");
+    command.args(["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file"]);
+    command.args(["-max_pixels", crate::audio::MOST_PIXELS, "-f", kind, "-i"]).arg(from);
+    command
+}
+
+/// Saves an uploaded video as `to`, silent, in H.264 at up to 720p, lined up with the song when its
+/// sound matches. The second value is false when it doesn't, so it starts with the song.
+pub fn keep_upload(from: &Path, title: &str, song: &Path, to: &Path, report: Report) -> Result<(Video, bool)> {
+    let mut start = vec![];
+    std::fs::File::open(from)?.take(12).read_to_end(&mut start)?;
+    let kind = upload_kind(&start).ok_or_else(|| anyhow!("That isn't an MP4, MOV, WebM or MKV video."))?;
+    step(report, "Preparing your video. This can take a few minutes", None);
+    // Beside `to`, so that the old video stays until the new one is whole.
+    let part = to.with_extension("uploading");
+    let done = reading(kind, from)
+        .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"])
+        .args(["-vf", "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"])
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"])
+        .args(["-t", &crate::audio::MOST_SECONDS.to_string(), "-fs", MOST_SAVED, "-movflags", "+faststart", "-f", "mp4"])
+        .arg(&part)
+        .output()
+        .context("Could not start ffmpeg. Install it and make sure it is on PATH.")?;
+    if !done.status.success() {
+        let _ = std::fs::remove_file(&part);
+        say!("An uploaded video could not be read: {}", String::from_utf8_lossy(&done.stderr).trim());
+        bail!("That video couldn't be read.");
+    }
+    step(report, "Comparing its sound with your song", None);
+    let ours = heard(song)?;
+    // A video with no sound, or too little of it, just starts with the song.
+    let sound = reading(kind, from)
+        .args(["-map", "0:a:0", "-ac", "1", "-ar", "8000", "-t", &crate::audio::MOST_SECONDS.to_string(), "-f", "s16le", "-"])
+        .output()?;
+    let (offset, matched) = if sound.status.success() && sound.stdout.len() > HEARD * 2 {
+        let samples: Vec<i16> = sound.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        line_up(&ours, &rises(&samples))
+    } else {
+        (0.0, false)
+    };
+    std::fs::rename(&part, to)?;
+    let video = Video { id: UPLOADED.into(), title: title.into(), offset: if matched { offset } else { 0.0 }, nudge: 0.0, by: None };
+    Ok((video, matched))
 }
 
 #[cfg(test)]
@@ -666,6 +733,30 @@ mod tests {
         }
         assert_eq!(id_of("--exec=calc"), None);
         assert_eq!(id_of("https://example.com/watch?v=dQw4w9WgXcQ"), None);
+    }
+
+    #[test]
+    fn keeps_uploads() {
+        let scratch = Scratch::new("test-upload").unwrap();
+        let at = |name: &str| scratch.0.join(name);
+        let made = |args: &[&str], name: &str| {
+            let done = Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).arg(at(name)).status().unwrap();
+            assert!(done.success());
+        };
+        let noise = "anoisesrc=d=60:c=pink:seed=7,tremolo=f=3:d=0.9";
+        made(&["-f", "lavfi", "-i", noise], "song.wav");
+        // The same sound, two seconds into a video.
+        made(&["-f", "lavfi", "-i", "testsrc=d=62:s=1920x1080:r=5", "-i", at("song.wav").to_str().unwrap(),
+            "-af", "adelay=2000:all=1", "-c:v", "libx264", "-c:a", "aac"], "mv.mp4");
+        made(&["-f", "lavfi", "-i", "testsrc=d=3:s=320x240:r=5"], "silent.mkv");
+        let (video, matched) = keep_upload(&at("mv.mp4"), "mv", &at("song.wav"), &at("out.mp4"), &|_| {}).unwrap();
+        assert!(matched && (video.offset - 2.0).abs() < 0.1, "{matched} {}", video.offset);
+        assert!(id_of(&video.id).is_none());
+        let (video, matched) = keep_upload(&at("silent.mkv"), "s", &at("song.wav"), &at("out.mp4"), &|_| {}).unwrap();
+        assert!(!matched && video.offset == 0.0);
+        std::fs::write(at("list.m3u8"), "#EXTM3U\nfile:///etc/passwd\n").unwrap();
+        assert!(keep_upload(&at("list.m3u8"), "x", &at("song.wav"), &at("bad.mp4"), &|_| {}).is_err());
+        assert!(!at("bad.mp4").exists());
     }
 
     #[test]
