@@ -33,6 +33,7 @@ import sendIconSvg from '@material-symbols/svg-400/rounded/send.svg';
 import { bellButton, people, sendSong } from './feed.js';
 import { waitCard } from './waitcard.js';
 import { HELD_BACK, byWord, cleanSound, cleanText, cleanTtml, familyOn, holdsBack, setFamily, spansOf, wordsIn } from './family.js';
+import { offerScore } from './score.js';
 
 // The icons take the colour of the text around them.
 const [homeIcon, homeFill, searchIcon, libraryIcon, libraryFill, settingsIcon, playIcon, pauseIcon, nextIcon, prevIcon, shuffleIcon, repeatIcon, repeatOneIcon, downIcon, backIcon, queueIcon, nextUpIcon, closeIcon, upIcon, leftIcon, rightIcon, lyricsIcon, listIcon, waveIcon, friendsIcon, friendsFill, likeIcon, likedIcon, sendIcon] = [
@@ -886,6 +887,7 @@ export function tunePlayer(app) {
     if (mine !== turn) return;
     deck.src = to;
     loaded = at;
+    if (karaoke) offerScore({ call, audio: deck, file: item.file, alive: () => karaoke && mine === turn });
     deck.addEventListener('loadedmetadata', () => {
       deck.currentTime = time;
       if (playing) guard(() => deck.play())();

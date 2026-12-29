@@ -19,6 +19,7 @@ import '@uimaxbai/am-lyrics/am-lyrics.js';
 import { braccato } from './braccato.js';
 
 import { editDetails } from './details.js';
+import { offerScore } from './score.js';
 import { saveWritten, useStickers, writtenAs } from './stickers.js';
 import { HELD_BACK, byWord, cleanSound, cleanTtml, familyOn, holdsBack, overSound, saveFamily, spansOf } from './family.js';
 import libraryIconSvg from '@material-symbols/svg-400/rounded/library_music.svg';
@@ -566,6 +567,8 @@ async function toggleKaraoke() {
     say(button, 'Exit karaoke');
     button.setAttribute('variant', 'filled');
     await hear('instrumental');
+    const shell = $('#shell');
+    if (mine === view) offerScore({ call, audio: player, file: song.file, alive: () => mine === view && shell.classList.contains('karaoke') });
   } catch (e) {
     leaveScreen();
     say(button, 'Karaoke');

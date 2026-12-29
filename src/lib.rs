@@ -19,6 +19,7 @@ pub mod log;
 pub mod lrc;
 pub mod numbers;
 pub mod pipeline;
+pub mod pitch;
 pub mod roformer;
 pub mod romanian;
 pub mod separate;

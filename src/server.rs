@@ -978,6 +978,29 @@ async fn instrumental(State(app): State<Arc<App>>, UrlPath(song): UrlPath<String
     file(&app, &song, Some(INSTRUMENTAL), request).await
 }
 
+#[derive(Serialize)]
+struct Tune {
+    step: f64,
+    notes: Vec<u16>,
+}
+
+/// The notes of the song's vocals, which the page scores a singer against. The singing itself
+/// stays in their browser.
+async fn tune(State(app): State<Arc<App>>, UrlPath(song): UrlPath<String>) -> Result<Json<Tune>, Failure> {
+    let kept = beside(&app.song(&song)?, VOCALS);
+    if !kept.is_file() {
+        return Err(fail(StatusCode::NOT_FOUND, "This song has no separated vocals to score against."));
+    }
+    // One at a time: each takes the whole song into memory.
+    static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _held = READING.lock().await;
+    blocking(move || {
+        let vocals = crate::audio::read_mono(&kept).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        Ok(Json(Tune { step: crate::pitch::STEP, notes: crate::pitch::track(&vocals) }))
+    })
+    .await
+}
+
 /// Gets the song's karaoke track ready. 204 when it is; 202 when the vocals have to be separated first,
 /// which /api/job follows.
 async fn karaoke(State(app): State<Arc<App>>, Extension(who): Extension<Who>, UrlPath(file): UrlPath<String>) -> Result<StatusCode, Failure> {
@@ -1821,6 +1844,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/songs/{song}/vocals", get(vocals))
         .route("/api/songs/{song}/enhanced", get(enhanced))
         .route("/api/songs/{song}/instrumental", get(instrumental))
+        .route("/api/songs/{song}/tune", get(tune))
         .route("/api/songs/{song}/karaoke", post(karaoke))
         .route("/api/redo-vocals", get(redo_state).post(redo_vocals).delete(stop_redo))
         .route("/api/songs/{song}/lyrics", get(words))

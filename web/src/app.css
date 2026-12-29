@@ -516,3 +516,26 @@ body:has(> .floating) > m-snackbar::part(snackbar) { bottom: 260px; }
 .sh-switch svg { width: 18px; height: 18px; }
 .sh-switch[aria-pressed="true"] { box-shadow: none; background: var(--mtrl-sys-color-primary-container); color: var(--mtrl-sys-color-on-primary-container); }
 @media (max-width: 700px) { .sh-figures { flex-wrap: nowrap; width: 100%; justify-content: space-between; gap: 12px; } .sh-figures small { display: block; } }
+
+/* The karaoke score (score.js). */
+:root { --score-lane: clamp(150px, 26dvh, 240px); }
+.score-panel { --score-note: var(--mtrl-sys-color-secondary, #998); --score-voice: var(--mtrl-sys-color-primary, #c6a); --score-on-voice: var(--mtrl-sys-color-on-primary, #000);
+  --score-trail: var(--mtrl-sys-color-tertiary, #9cc); --score-faint: var(--mtrl-sys-color-outline-variant, #8886);
+  position: fixed; z-index: 1000; top: calc(12px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right)); }
+/* While singing, a lane across the top, with the lyrics moved down below it. */
+.score-panel.score-live { left: calc(12px + env(safe-area-inset-left)); height: var(--score-lane); box-sizing: border-box; display: flex; flex-direction: column; padding: 8px 12px;
+  border-radius: 24px; background: var(--mtrl-sys-color-surface-container-high, #222); color: var(--mtrl-sys-color-on-surface, #eee); box-shadow: 0 4px 16px #0005; }
+.score-canvas { flex: 1; min-height: 0; width: 100%; }
+.score-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+body.score-on #shell.karaoke #song, body.score-on .tp-now.singing { box-sizing: border-box; padding-top: calc(var(--score-lane) + 20px + env(safe-area-inset-top)); }
+body.score-on #shell.karaoke .head { display: none; }
+.score-say { display: block; padding: 8px 14px; border-radius: 20px; background: var(--mtrl-sys-color-surface-container-high, #222); color: var(--mtrl-sys-color-on-surface, #eee); }
+.score-dialog { width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); box-sizing: border-box; padding: 24px; border: 0; border-radius: 28px; text-align: center;
+  background: var(--mtrl-sys-color-surface-container-high, #222); color: var(--mtrl-sys-color-on-surface, #eee); }
+.score-dialog::backdrop { background: #000a; }
+.score-dialog h2 { margin: 0 0 12px; }
+.score-big { font-size: 96px; font-weight: 800; line-height: 1; color: var(--mtrl-sys-color-primary, #c6a); }
+.score-big small { font-size: 20px; font-weight: 500; }
+.score-parts, .score-line { color: var(--mtrl-sys-color-on-surface-variant, #bbb); }
+.score-line { overflow-wrap: anywhere; }
+.score-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 20px; }
