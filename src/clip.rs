@@ -5,7 +5,7 @@ use crate::motion::Kind;
 use crate::pipeline::beside;
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -90,7 +90,7 @@ pub(crate) fn render(song: &Path, body: &[u8], over: Option<&Overlay>) -> Result
             let [x, y, w, h] = m.at;
             let [width, height] = m.size;
             ensure!(
-                width <= 2000 && height <= 2000 && w > 0 && h > 0 && x + w <= width && y + h <= height,
+                width <= 2000 && height <= 2000 && w > 0 && h > 0 && w <= width && x <= width - w && h <= height && y <= height - h,
                 "Bad video size."
             );
             // A moving cover loops. A music video starts at the same moment as the song, and holds its first
@@ -116,10 +116,12 @@ pub(crate) fn render(song: &Path, body: &[u8], over: Option<&Overlay>) -> Result
         .filter(|&[_, to]| to > head.start)
         .map(|[from, to]| [(from - head.start).max(0.0), to - head.start])
         .collect();
+    let mute = crate::family::within(mute, total as f64 / head.fps as f64);
     let censor = if mute.is_empty() || head.silent { None } else { Some(crate::family::silence(&mute)) };
     let mut command = Command::new("ffmpeg");
     command
-        .args(["-v", "error", "-y", "-f", "image2pipe", "-c:v", codec, "-framerate"])
+        // Frames are at most 2000 by 2000; a larger one is not opened.
+        .args(["-v", "error", "-y", "-max_pixels", "4100000", "-f", "image2pipe", "-c:v", codec, "-framerate"])
         .arg(head.fps.to_string())
         .args(["-i", "pipe:0", "-ss"])
         .arg(format!("{:.3}", head.start))
@@ -168,16 +170,27 @@ pub(crate) fn render(song: &Path, body: &[u8], over: Option<&Overlay>) -> Result
         .spawn()
         .context("Could not start ffmpeg. Is it installed?")?;
 
+    // Read as it comes: ffmpeg stops taking frames once nobody reads what it has to say.
+    let mut said = ffmpeg.stderr.take().context("ffmpeg has no output.")?;
+    let said = std::thread::spawn(move || {
+        let (mut kept, mut some) = (Vec::new(), [0u8; 4096]);
+        while let Ok(n @ 1..) = said.read(&mut some) {
+            kept.extend_from_slice(&some[..n]);
+            kept.drain(..kept.len().saturating_sub(4096));
+        }
+        kept
+    });
     let mut pipe = ffmpeg.stdin.take().context("ffmpeg has no input.")?;
     // A failed write means ffmpeg stopped early; its own message says why.
     let _ = frames.iter().try_for_each(|&(jpeg, count)| (0..count).try_for_each(|_| pipe.write_all(jpeg)));
     drop(pipe);
-    let done = ffmpeg.wait_with_output()?;
-    let video = if done.status.success() { std::fs::read(&out).map_err(Into::into) } else { Ok(vec![]) };
+    let status = ffmpeg.wait()?;
+    let said = said.join().unwrap_or_default();
+    let video = if status.success() { std::fs::read(&out).map_err(Into::into) } else { Ok(vec![]) };
     let _ = std::fs::remove_file(&out);
     let _ = std::fs::remove_file(&track);
-    if !done.status.success() {
-        bail!("ffmpeg could not make the video: {}", String::from_utf8_lossy(&done.stderr).trim());
+    if !status.success() {
+        bail!("ffmpeg could not make the video: {}", String::from_utf8_lossy(&said).trim());
     }
     video
 }

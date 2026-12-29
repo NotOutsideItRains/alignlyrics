@@ -138,7 +138,9 @@ export function retext(old, text) {
     return parts.map((t, i) => ({ text: t, begin: null, end: null, space: i === parts.length - 1 }));
   });
   if (next.length === old.length) return next.map((w, i) => ({ ...w, begin: old[i].begin, end: old[i].end }));
-  // Longest run of unchanged words, in order.
+  // Longest run of unchanged words, in order. Not worked out for a line too long to be sung, whose
+  // table would freeze the page.
+  if (old.length * next.length > 250000) return next;
   const best = Array.from({ length: old.length + 1 }, () => Array(next.length + 1).fill(0));
   for (let i = old.length - 1; i >= 0; i--)
     for (let j = next.length - 1; j >= 0; j--)

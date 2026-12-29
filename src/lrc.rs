@@ -1,5 +1,27 @@
 //! Line-synced LRC in, enhanced (word-timed) LRC out.
 
+/* Far beyond any song. Without them one small file can ask for more memory or time than the computer has. */
+
+/// The most bytes a lyrics file may be.
+pub const MOST_TEXT: usize = 2 * 1024 * 1024;
+pub const MOST_LINES: usize = 3_000;
+pub const MOST_WORDS: usize = 20_000;
+/// Characters in one word. Lyrics written without spaces make a whole line one word.
+const LONGEST_WORD: usize = 200;
+/// How far to look for the `>` of a `<mm:ss.xx>` word time.
+const LONGEST_MARK: usize = 24;
+
+/// The words of one line, no longer than the limit and no more than are still `left`.
+fn words_of(text: &str, left: usize) -> Vec<String> {
+    text.split_whitespace().take(left).map(|word| word.chars().take(LONGEST_WORD).collect()).collect()
+}
+
+/// What is inside a `<...>` at the start of `text`, and what follows it.
+fn mark(text: &str) -> Option<(&str, &str)> {
+    let close = text.bytes().take(LONGEST_MARK).position(|b| b == b'>')?;
+    Some((text.strip_prefix('<')?.get(..close - 1)?, &text[close + 1..]))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub begin: f64,
@@ -38,8 +60,8 @@ fn strip_word_times(text: &str) -> String {
     let mut rest = text;
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
-        match rest[open..].find('>') {
-            Some(close) if timestamp(&rest[open + 1..open + close]).is_some() => rest = &rest[open + close + 1..],
+        match mark(&rest[open..]) {
+            Some((time, after)) if timestamp(time).is_some() => rest = after,
             _ => {
                 out.push('<');
                 rest = &rest[open + 1..];
@@ -53,6 +75,8 @@ pub fn parse(text: &str) -> Lrc {
     let mut tags = vec![];
     let mut timed: Vec<(f64, Vec<String>)> = vec![];
     let mut offset = 0.0;
+    let text = if text.len() > MOST_TEXT { "" } else { text };
+    let mut count = 0;
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let mut rest = raw.trim();
         let mut times = vec![];
@@ -69,8 +93,15 @@ pub fn parse(text: &str) -> Lrc {
             }
             continue;
         }
-        let words: Vec<String> = strip_word_times(rest).split_whitespace().map(String::from).collect();
-        timed.extend(times.into_iter().map(|t| (t, words.clone())));
+        let words = words_of(&strip_word_times(rest), MOST_WORDS);
+        // A line sung at several times is written once with all of them, and counts for each.
+        for time in times {
+            count += words.len();
+            if timed.len() == MOST_LINES || count > MOST_WORDS {
+                break;
+            }
+            timed.push((time, words.clone()));
+        }
     }
     // A positive offset shows lyrics sooner.
     for (time, _) in &mut timed {
@@ -78,13 +109,18 @@ pub fn parse(text: &str) -> Lrc {
     }
     timed.sort_by(|a, b| a.0.total_cmp(&b.0));
     let sung = |words: &[String]| words.iter().any(|w| w.chars().any(char::is_alphanumeric));
+    // For each line, the first one after it at a later time.
+    let mut later = vec![None; timed.len()];
+    for i in (0..timed.len().saturating_sub(1)).rev() {
+        later[i] = if timed[i + 1].0 > timed[i].0 { Some(i + 1) } else { later[i + 1] };
+    }
     let mut lines = vec![];
     for (i, (begin, words)) in timed.iter().enumerate() {
         if !sung(words) {
             continue;
         }
         // Two lines at one time (a translation, say) both run to the next later time.
-        let next = timed[i + 1..].iter().find(|(t, _)| t > begin);
+        let next = later[i].map(|at| &timed[at]);
         lines.push(Line {
             begin: *begin,
             end: next.map(|(t, _)| *t),
@@ -100,8 +136,18 @@ pub fn parse_plain(text: &str) -> Vec<Vec<String>> {
     let sung = |line: &&str| {
         !(line.starts_with('[') && line.ends_with(']')) && line.chars().any(char::is_alphanumeric)
     };
+    let text = if text.len() > MOST_TEXT { "" } else { text };
     let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(sung);
-    lines.map(|line| line.split_whitespace().map(String::from).collect()).collect()
+    let mut left = MOST_WORDS;
+    lines
+        .take(MOST_LINES)
+        .map(|line| {
+            let words = words_of(line, left);
+            left -= words.len();
+            words
+        })
+        .filter(|words| !words.is_empty())
+        .collect()
 }
 
 fn stamp(seconds: f64) -> String {
@@ -161,7 +207,8 @@ pub fn write_ttml(title: &str, lines: &[Vec<Word>]) -> String {
 /// The word times of a file `write_enhanced` wrote, one list per line.
 pub fn parse_enhanced(text: &str) -> Vec<Vec<Word>> {
     let mut lines = vec![];
-    for raw in text.lines() {
+    let text = if text.len() > MOST_TEXT { "" } else { text };
+    for raw in text.lines().take(MOST_LINES) {
         let Some((stamp, mut rest)) = raw.strip_prefix('[').and_then(|r| r.split_once(']')) else { continue };
         if timestamp(stamp).is_none() {
             continue;
@@ -169,8 +216,7 @@ pub fn parse_enhanced(text: &str) -> Vec<Vec<Word>> {
         // Each time with the text up to the next one; a time with no text only ends the word before it.
         let mut marks: Vec<(f64, String)> = vec![];
         while !rest.is_empty() {
-            let mark = rest.strip_prefix('<').and_then(|r| r.split_once('>'));
-            if let Some((time, after)) = mark.and_then(|(t, after)| Some((timestamp(t)?, after))) {
+            if let Some((time, after)) = mark(rest).and_then(|(t, after)| Some((timestamp(t)?, after))) {
                 marks.push((time, String::new()));
                 rest = after;
             } else if let Some(c) = rest.chars().next() {
@@ -211,6 +257,20 @@ mod tests {
                 (59.5, None, false, "Again <3".into()),
             ]
         );
+    }
+
+    /// Files made to use up memory or time are cut off.
+    #[test]
+    fn limits_what_a_file_can_ask_for() {
+        let words = "a ".repeat(100_000);
+        let many = format!("{}{words}", "[00:01.00]".repeat(10_000));
+        let found = parse(&many);
+        assert!(found.lines.iter().map(|l| l.words.len()).sum::<usize>() <= MOST_WORDS);
+        assert_eq!(parse_plain(&format!("{words}\n{words}")).concat().len(), MOST_WORDS);
+        assert_eq!(parse_plain(&"a".repeat(10_000))[0][0].len(), 200);
+        assert!(parse(&"<".repeat(1_000_000)).lines.is_empty());
+        parse_enhanced(&format!("[00:01.00]<00:01.00>{}", "<".repeat(1_000_000)));
+        assert!(parse(&"[00:01.00]a\n".repeat(200_000)).lines.is_empty());
     }
 
     #[test]

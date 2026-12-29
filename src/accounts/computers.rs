@@ -89,10 +89,18 @@ impl Accounts {
         self.save_or_say(&data);
     }
 
+    /// The account and computer ids of an account's computers and its bots'.
+    pub(super) fn family_computers(&self, account: &str) -> Vec<(String, String)> {
+        let data = self.data();
+        let family = data.family(account);
+        data.computers.iter().filter(|c| family.contains(&c.account)).map(|c| (c.account.clone(), c.id.clone())).collect()
+    }
+
     /// Adds a computer and gives its id and key.
     fn add_computer(&self, account: &str, name: &str, session: &str) -> Result<(String, String), Failure> {
         let (id, token) = (random(8)?, random(32)?);
         let mut data = self.data();
+        data.still_signed_in(session)?;
         if data.computers.iter().filter(|c| c.account == account).count() >= MOST {
             return Err(fail(StatusCode::CONFLICT, "That's a lot of computers. Remove one first."));
         }
@@ -204,7 +212,7 @@ mod tests {
     fn a_computer_is_known_by_its_key_alone() {
         let folder = std::env::temp_dir().join(format!("alignlyrics-computers-{}", std::process::id()));
         let accounts = Accounts::open(&folder).unwrap();
-        let (id, token) = accounts.add_computer("owner", "  Desk ", "session").unwrap();
+        let (id, token) = accounts.add_computer("owner", "  Desk ", "").unwrap();
         assert_eq!(accounts.computer_of(&token).map(|c| (c.id, c.name, c.on)), Some((id, "Desk".into(), false)));
         assert!(accounts.computer_of("something else").is_none());
         let _ = std::fs::remove_dir_all(folder);

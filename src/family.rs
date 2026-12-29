@@ -113,7 +113,9 @@ impl Overlay {
 fn keep_sound(upload: &Path, to: &Path) -> Result<()> {
     let done = Command::new("ffmpeg")
         // Only plain audio and video files: a playlist could point ffmpeg at other files here.
-        .args(["-v", "error", "-nostdin", "-y", "-format_whitelist", "mp3,wav,ogg,flac,mov,mp4,m4a,matroska,webm,aac", "-i"])
+        .args(["-v", "error", "-nostdin", "-y", "-format_whitelist", "mp3,wav,ogg,flac,mov,mp4,m4a,matroska,webm,aac"])
+        // Ten minutes is plenty to find the sound in.
+        .args(["-t", "600", "-i"])
         .arg(upload)
         // Silence before the sound would be all that is heard over a short word.
         .args(["-vn", "-af", "silenceremove=start_periods=1:start_threshold=-50dB", "-t", "10"])
@@ -181,6 +183,11 @@ pub(crate) fn tidy(mut spans: Vec<[f64; 2]>) -> Result<Vec<[f64; 2]>> {
         }
     }
     Ok(joined)
+}
+
+/// What of the moments falls before `end`.
+pub(crate) fn within(spans: Vec<[f64; 2]>, end: f64) -> Vec<[f64; 2]> {
+    spans.into_iter().filter(|&[from, _]| from < end).map(|[from, to]| [from, to.min(end)]).collect()
 }
 
 /// An ffmpeg filter chain that is silent during `spans` and leaves the rest alone. The sound is cut
@@ -279,6 +286,9 @@ async fn make(State(app): State<Arc<App>>, Extension(who): Extension<Who>, Json(
         if !song.is_file() {
             return Err(missing());
         }
+        // Nothing past the end of the song, or the track written over it would be as long as asked.
+        let end = crate::work::length(&song).unwrap_or(crate::audio::MOST_SECONDS as f64) + 1.0;
+        let spans = within(spans, end);
         let extension = song.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         let lossless = matches!(extension.as_str(), "flac" | "wav");
         let size = |p: &Path| p.metadata().map_or(0, |m| m.len());

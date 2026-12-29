@@ -4,6 +4,7 @@
 //! or while it can still be. Only the admin makes credit links, and each account can use one once.
 use super::public::{self, Peer};
 use super::*;
+use axum::extract::DefaultBodyLimit;
 
 const MONTHLY: usize = 3;
 /// How long an unused invite works.
@@ -49,6 +50,11 @@ impl Data {
     fn left(&self, by: &str, now: u64) -> usize {
         let taken = |i: &&Invite| i.by == by && month(i.made) == month(now) && (i.used_by.is_some() || i.open(now));
         MONTHLY.saturating_sub(self.invites.iter().filter(taken).count())
+    }
+
+    /// Invites they made that nobody has used, which whoever had their password may hold.
+    pub(super) fn drop_invites(&mut self, by: &str) {
+        self.invites.retain(|i| i.by != by || i.used_by.is_some());
     }
 
     /// Their invites go. Where they used one, or a credit link, it still counts as used.
@@ -162,7 +168,8 @@ async fn join(State(app): State<Arc<App>>, peer: Peer, Json(wanted): Json<Joinin
         let counts = [public::by_address(&peer)];
         app.accounts.attempt(&counts)?;
         app.accounts.data().invite(&wanted.code, now())?;
-        app.accounts.forgive(&counts);
+        // The try is taken back only once an account is made, so one unused invite can't be used
+        // to make the server hash passwords, or to ask which usernames are taken, without end.
         let username = username(&wanted.new.username)?;
         let password = hash(&wanted.new.password)?;
         let id = random(8)?;
@@ -181,6 +188,7 @@ async fn join(State(app): State<Arc<App>>, peer: Peer, Json(wanted): Json<Joinin
         data.invites[at].used_by = Some(id.clone());
         app.accounts.keep(&data)?;
         drop(data);
+        app.accounts.forgive(&counts);
         signed_in(&app, &id)
     })
     .await
@@ -270,8 +278,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/account/invites", get(mine).post(make_invite))
         .route("/api/account/invites/{code}", delete(drop_invite))
-        .route("/api/account/invite", post(look))
-        .route("/api/account/join", post(join))
+        .route("/api/account/invite", post(look).layer(DefaultBodyLimit::max(MOST_FORM)))
+        .route("/api/account/join", post(join).layer(DefaultBodyLimit::max(MOST_FORM)))
         .route("/api/account/redeem", post(redeem))
         .route("/api/admin/links", get(links).post(make_link))
         .route("/api/admin/links/{code}", delete(drop_link))

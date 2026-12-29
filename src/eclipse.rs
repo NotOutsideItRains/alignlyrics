@@ -49,7 +49,7 @@ pub(crate) fn save(key_file: &Path, text: &str) -> Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(path, link.0).context("Could not save the link.")
+    crate::library::write_secret(&path, link.0).context("Could not save the link.")
 }
 
 /// The answer to a GET, or None for "there is nothing here".
@@ -99,9 +99,20 @@ impl Link {
         if size > MAX_VIDEO {
             bail!("The video is too big.");
         }
+        // ffmpeg opens a file as whatever it looks like, and a playlist can name other files here.
+        if !is_video(to)? {
+            bail!("Undertow didn't send a video.");
+        }
         let id = url.split(['?', '#']).next().and_then(|u| u.rsplit('/').next()).and_then(crate::video::id_of);
         Ok(Some(id.unwrap_or_else(|| "undertow".into())))
     }
+}
+
+/// Whether a file starts the way an MP4 or a WebM does.
+fn is_video(path: &Path) -> Result<bool> {
+    let mut start = Vec::new();
+    std::fs::File::open(path)?.take(12).read_to_end(&mut start)?;
+    Ok(start.get(4..8) == Some(b"ftyp") || start.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]))
 }
 
 #[cfg(test)]

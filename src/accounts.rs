@@ -41,6 +41,9 @@ pub(crate) const COOKIE: &str = "al_session";
 const SESSION: u64 = 180 * 24 * 60 * 60;
 const SHORTEST: usize = 8;
 const MOST_PICTURE: usize = 1024 * 1024;
+/// What can be sent before signing in: a name, a password and a code.
+pub(crate) const MOST_FORM: usize = 16 * 1024;
+const LONGEST: usize = 200;
 const MOST_ACCOUNTS: usize = 100;
 const MOST_CREDITS: u32 = 1_000_000;
 
@@ -265,7 +268,7 @@ fn bad(message: impl ToString) -> Failure {
 }
 
 fn hash(password: &str) -> Result<String, Failure> {
-    if password.chars().count() < SHORTEST || password.len() > 200 {
+    if password.chars().count() < SHORTEST || password.len() > LONGEST {
         return Err(bad(format!("A password needs at least {SHORTEST} characters.")));
     }
     Argon2::default()
@@ -389,8 +392,17 @@ impl Accounts {
 
     /// Signs an account in, giving the new cookie's value.
     pub fn sign_in(&self, id: &str) -> Result<String, Failure> {
+        self.sign_in_with(id, None)
+    }
+
+    /// Signs in only while the password is still the one that was checked, which takes long
+    /// enough for it to be reset meanwhile.
+    fn sign_in_with(&self, id: &str, checked: Option<&str>) -> Result<String, Failure> {
         let token = random(32)?;
         let mut data = self.data();
+        if checked.is_some_and(|hash| data.account(id).is_none_or(|a| a.password != hash)) {
+            return Err(fail(StatusCode::UNAUTHORIZED, "Wrong username or password."));
+        }
         let now = now();
         data.sessions.retain(|_, s| s.until > now);
         data.sessions.insert(hashed(&token), Session { account: id.to_string(), until: now + SESSION });
@@ -530,7 +542,28 @@ impl Accounts {
         data.sessions.retain(|_, s| s.account != id);
         data.computers.retain(|c| c.account != id);
         data.revoke_bots(&id);
+        data.drop_invites(&id);
         self.save(&data)
+    }
+}
+
+impl Data {
+    /// A request can be held open while its sign-in is ended: this is asked again, under the
+    /// same lock, before anything that would outlast it is made. Empty for a bot's key.
+    fn still_signed_in(&self, token: &str) -> Result<(), Failure> {
+        (token.is_empty() || self.sessions.contains_key(&hashed(token)))
+            .then_some(())
+            .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "Sign in again."))
+    }
+}
+
+impl App {
+    /// Takes back the work of any of these computers that has since been removed.
+    fn release_gone(&self, computers: Vec<(String, String)>) {
+        let kept: Vec<String> = self.accounts.data().computers.iter().map(|c| c.id.clone()).collect();
+        for (account, id) in computers.iter().filter(|(_, id)| !kept.contains(id)) {
+            self.work.release(account, id);
+        }
     }
 }
 
@@ -689,13 +722,15 @@ async fn login(State(app): State<Arc<App>>, peer: Peer, Json(wanted): Json<Login
         // A name nobody has takes as long to refuse as a wrong password, so names can't be found out.
         static NOBODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let nobody = NOBODY.get_or_init(|| hash("nobody's password").unwrap_or_default());
-        let right = matches(&wanted.password, found.as_ref().map_or(nobody, |(_, hash)| hash));
-        let id = match found {
-            Some((id, _)) if right => id,
+        // No password that long was ever kept, so it isn't hashed.
+        let right = wanted.password.len() <= LONGEST && matches(&wanted.password, found.as_ref().map_or(nobody, |(_, hash)| hash));
+        let (id, checked) = match found {
+            Some(found) if right => found,
             _ => return Err(fail(StatusCode::UNAUTHORIZED, "Wrong username or password.")),
         };
         app.accounts.forgive(&counts);
-        signed_in(&app, &id)
+        let token = app.accounts.sign_in_with(&id, Some(&checked))?;
+        Ok(([(header::SET_COOKIE, cookie(&token, SESSION))], StatusCode::NO_CONTENT).into_response())
     })
     .await
 }
@@ -747,10 +782,14 @@ async fn change_password(
     let current = session_of(&headers);
     blocking(move || {
         let old = app.accounts.data().account(&who.id).map(|a| a.password.clone()).unwrap_or_default();
-        if !matches(&wanted.old, &old) {
+        let counts = [public::by_session(&current.as_deref().map(hashed).unwrap_or_default())];
+        app.accounts.attempt(&counts)?;
+        if wanted.old.len() > LONGEST || !matches(&wanted.old, &old) {
             return Err(fail(StatusCode::FORBIDDEN, "That isn't your current password."));
         }
+        app.accounts.forgive(&counts);
         let new = hash(&wanted.new)?;
+        let computers = app.accounts.family_computers(&who.id);
         // A computer set up from the sign-in doing this stays. Any other is removed.
         app.accounts.forget_computers(&who.id, current.as_deref());
         app.accounts.data().sessions.retain(|_, s| s.account != who.id);
@@ -758,6 +797,13 @@ async fn change_password(
         // Signed out everywhere else, and in again here.
         let token = app.accounts.sign_in(&who.id)?;
         app.accounts.keep_computers(&who.id, &token)?;
+        // Whoever had the old password may have had the bots' keys.
+        {
+            let mut data = app.accounts.data();
+            data.revoke_bots(&who.id);
+            app.accounts.keep(&data)?;
+        }
+        app.release_gone(computers);
         Ok(([(header::SET_COOKIE, cookie(&token, SESSION))], StatusCode::NO_CONTENT).into_response())
     })
     .await
@@ -867,10 +913,13 @@ async fn manage(
     State(app): State<Arc<App>>,
     Extension(who): Extension<Who>,
     UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
     Json(wanted): Json<Managed>,
 ) -> Result<StatusCode, Failure> {
     only_admin(&who)?;
+    let current = session_of(&headers).map(|token| hashed(&token));
     blocking(move || {
+        let computers = app.accounts.family_computers(&id);
         let password = wanted.password.as_deref().filter(|p| !p.is_empty()).map(hash).transpose()?;
         let mut data = app.accounts.data();
         let account = data.account(&id).ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such account."))?;
@@ -892,14 +941,19 @@ async fn manage(
         if let Some(password) = password {
             account.password = password;
         }
-        // The admin changing their own password stays signed in.
-        if reset && id != who.id {
+        // The admin changing their own password stays signed in, here only.
+        if reset && id == who.id {
+            data.sessions.retain(|token, s| s.account != id || Some(token) == current.as_ref());
+        } else if reset {
+            data.drop_invites(&id);
             data.sessions.retain(|_, s| s.account != id);
             data.computers.retain(|c| c.account != id);
             // Whoever had the password may have had the bots' keys.
             data.revoke_bots(&id);
         }
         app.accounts.keep(&data)?;
+        drop(data);
+        app.release_gone(computers);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -957,8 +1011,8 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .merge(bots::routes())
         .merge(sharing::routes())
         .route("/api/account/session", get(session))
-        .route("/api/account/setup", post(setup))
-        .route("/api/account/login", post(login))
+        .route("/api/account/setup", post(setup).layer(DefaultBodyLimit::max(MOST_FORM)))
+        .route("/api/account/login", post(login).layer(DefaultBodyLimit::max(MOST_FORM)))
         .route("/api/account/logout", post(logout))
         .route("/api/account/profile", put(edit_profile))
         .route("/api/account/password", put(change_password))

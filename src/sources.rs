@@ -405,7 +405,7 @@ impl Sources {
     pub fn save_key(&self, key: &str) -> Result<()> {
         let folder = self.key_file.parent().context("The key file has no folder.")?;
         std::fs::create_dir_all(folder)?;
-        std::fs::write(&self.key_file, key.trim())
+        crate::library::write_secret(&self.key_file, key.trim())
             .with_context(|| format!("Could not write {}", self.key_file.display()))
     }
 

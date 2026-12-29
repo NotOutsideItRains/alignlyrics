@@ -446,7 +446,8 @@ fn line_up(song: &[Vec<f32>], video: &[Vec<f32>]) -> (f64, bool) {
 }
 
 fn heard(path: &Path) -> Result<Vec<Vec<f32>>> {
-    let bytes = ffmpeg(path, &["-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le"])?;
+    let most = crate::audio::MOST_SECONDS.to_string();
+    let bytes = ffmpeg(path, &["-map", "0:a:0", "-ac", "1", "-ar", "8000", "-t", &most, "-f", "s16le"])?;
     Ok(rises(&bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>()))
 }
 
@@ -456,8 +457,14 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 impl Scratch {
     /// Each kind of work has its own, as a video search and a song download can run at once.
     pub(crate) fn new(kind: &str) -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("alignlyrics-{kind}-{}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
+        // A name nobody else can guess, and only for this user: a cookie may be written in it.
+        let mut name = [0u8; 8];
+        getrandom::fill(&mut name).map_err(|e| anyhow::anyhow!("No random numbers: {e}"))?;
+        let path = std::env::temp_dir().join(format!("alignlyrics-{kind}-{:016x}", u64::from_le_bytes(name)));
+        let mut folder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(&path)?;
         Ok(Scratch(path))
     }
 }

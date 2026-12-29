@@ -513,7 +513,9 @@ async fn next(State(app): State<Arc<App>>, Extension(who): Extension<Who>, compu
     let here = app.separating_here();
     let mut inner = app.work.lock();
     inner.seen.insert(pc.clone(), Instant::now());
-    if !computer.on {
+    // Looked at again: it may have been removed while this request was on its way.
+    let there = app.accounts.computers(&who.id).iter().any(|c| c.id == pc);
+    if !computer.on || !there {
         inner.lent.retain(|l| !(l.account == who.id && l.pc == pc));
         return answer(None);
     }
@@ -849,7 +851,20 @@ async fn done(
     UrlPath(id): UrlPath<String>,
     body: Bytes,
 ) -> Result<StatusCode, Failure> {
+    // One hand-in of a job at a time, so it is rewarded once.
+    static HANDING_IN: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    struct Claim(String);
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            HANDING_IN.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
+    }
+    if !HANDING_IN.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone()) {
+        return Err(fail(StatusCode::CONFLICT, "That job is already being handed in."));
+    }
+    let claim = Claim(id.clone());
     blocking(move || {
+        let _claim = claim;
         if let Some(video) = crate::exports::held(&id, &who.id) {
             let checked = checked_video(&video, &body).and_then(|mp4| {
                 crate::exports::hand_in(&id, &who.id, &mp4).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
@@ -879,13 +894,16 @@ async fn done(
             (task.song.clone(), task.kind, task.who.clone())
         };
         let kept = match kind {
-            Kind::Sync => checked_timing(&song, &String::from_utf8_lossy(&body)).and_then(|timing| {
-                std::fs::write(beside(&song, ENHANCED), timing).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))
-            }),
-            Kind::Karaoke => keep_instrumental(&song, &body),
+            // A sync is written only below, once the job is seen to be held still.
+            Kind::Sync => checked_timing(&song, &String::from_utf8_lossy(&body)).map(Some),
+            Kind::Karaoke => keep_instrumental(&song, &body).map(|()| None),
         };
         let mut inner = app.work.lock();
         let task = inner.held(&id, &who.id)?;
+        let kept = kept.and_then(|timing| match timing {
+            Some(timing) => std::fs::write(beside(&song, ENHANCED), timing).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e)),
+            None => Ok(()),
+        });
         if let Err(e) = kept {
             crate::say!("{} of \"{}\": the result was refused: {}", task.kind.name(), task.file, e.1);
             task.refused.extend(task.holder.as_ref().map(|h| h.pc.clone()));
@@ -982,7 +1000,7 @@ pub(crate) fn has_room(app: &App, who: &Who) -> Result<(), Failure> {
 
 /// Turns a song a member just downloaded here into Opus, and counts it against their room.
 /// Gives the file's new name.
-pub(crate) fn shrink(app: &App, who: &Who, file: &str) -> Result<String, Failure> {
+pub(crate) fn shrink(app: &App, by: &str, file: &str) -> Result<String, Failure> {
     let song = app.song(file)?;
     let to = song.with_extension("opus");
     if to != song {
@@ -1005,12 +1023,11 @@ pub(crate) fn shrink(app: &App, who: &Who, file: &str) -> Result<String, Failure
         std::fs::remove_file(&song).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
     let size = to.metadata().map_or(0, |m| m.len());
-    let by = app.accounts.payer(&who.id);
-    if used(app, &by) + size > app.accounts.storage() {
+    if used(app, by) + size > app.accounts.storage() {
         let _ = std::fs::remove_file(&to);
         return Err(full(app));
     }
-    note(&to, &by);
+    note(&to, by);
     Ok(to.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
@@ -1048,7 +1065,7 @@ fn same_name(a: &str, b: &str) -> bool {
 }
 
 /// Seconds, as ffprobe reads them.
-fn length(song: &Path) -> Option<f64> {
+pub(crate) fn length(song: &Path) -> Option<f64> {
     let out = std::process::Command::new("ffprobe")
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
         .arg(song)
@@ -1091,16 +1108,19 @@ async fn reuse(State(app): State<Arc<App>>, UrlPath(file): UrlPath<String>) -> R
     blocking(move || {
         let song = app.song(&file)?;
         let other = twin(&app, &song).ok_or_else(|| fail(StatusCode::NOT_FOUND, "Those lyrics are gone."))?;
+        let mut timed = false;
         for suffix in [ENHANCED, OWN] {
             let (from, to) = (beside(&other, suffix), beside(&song, suffix));
             if from.is_file() && !to.exists() {
+                timed |= suffix == ENHANCED;
                 std::fs::copy(from, to).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
                 if suffix == OWN {
                     wrote(&song, &author(&other));
                 }
             }
         }
-        if let Some(mark) = synced(&other) {
+        // Who synced it changes only when their sync came with it.
+        if let Some(mark) = synced(&other).filter(|_| timed) {
             self::mark(&song, &mark.by);
         }
         Ok(StatusCode::NO_CONTENT)

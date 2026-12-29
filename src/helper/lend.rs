@@ -66,7 +66,7 @@ impl Helper {
             let lending = self.lending();
             (lending.kept.clone(), lending.file)
         };
-        if let Err(e) = std::fs::write(self.folder.join(file), serde_json::to_vec_pretty(&kept).unwrap_or_default()) {
+        if let Err(e) = crate::library::write_secret(&self.folder.join(file), serde_json::to_vec_pretty(&kept).unwrap_or_default()) {
             crate::say!("Could not keep the lending settings: {e}");
         }
     }

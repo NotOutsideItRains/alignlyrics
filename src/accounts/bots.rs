@@ -4,7 +4,7 @@
 //! the key opens only what the bot was made for. It spends its own credits, which only the admin
 //! gives. What counts per person, such as storage and rewards for lending, counts for its manager.
 use super::*;
-use axum::http::Method;
+use axum::http::{HeaderMap, Method};
 
 /// What a bot's key starts with.
 pub(crate) const KEY: &str = "alb_";
@@ -212,7 +212,7 @@ struct Keyed {
     key: String,
 }
 
-async fn create(State(app): State<Arc<App>>, Extension(who): Extension<Who>, Json(wanted): Json<Wanted>) -> Result<Json<Keyed>, Failure> {
+async fn create(State(app): State<Arc<App>>, Extension(who): Extension<Who>, headers: HeaderMap, Json(wanted): Json<Wanted>) -> Result<Json<Keyed>, Failure> {
     only_person(&app, &who)?;
     let username = username(&wanted.username)?;
     let (id, key) = (random(8)?, new_key()?);
@@ -230,6 +230,7 @@ async fn create(State(app): State<Arc<App>>, Extension(who): Extension<Who>, Jso
         bot: Some(Bot { manager: who.id.clone(), uses: chosen(&wanted.uses)?, token: hashed(&key) }),
     };
     let mut data = app.accounts.data();
+    data.still_signed_in(&session_of(&headers).unwrap_or_default())?;
     if data.family(&who.id).len() > MOST {
         return Err(fail(StatusCode::CONFLICT, format!("You can have {MOST} bots. Remove one first.")));
     }

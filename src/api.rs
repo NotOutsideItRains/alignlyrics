@@ -24,7 +24,7 @@ pub fn key(file: &Path) -> Result<String> {
     let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let folder = file.parent().context("The key file has no folder.")?;
     std::fs::create_dir_all(folder)?;
-    std::fs::write(file, &key).with_context(|| format!("Could not write {}", file.display()))?;
+    crate::library::write_secret(file, &key).with_context(|| format!("Could not write {}", file.display()))?;
     Ok(key)
 }
 

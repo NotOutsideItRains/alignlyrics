@@ -5,12 +5,25 @@ use std::process::Command;
 
 pub const SAMPLE_RATE: usize = 44_100;
 
+/// The longest recording taken into memory, far past any song: without a limit a small file of
+/// hours of silence takes all there is.
+pub const MOST_SECONDS: usize = 30 * 60;
+/// The largest picture ffmpeg is asked to open, above any camera's, for the same reason.
+pub const MOST_PIXELS: &str = "64000000";
+
 /// The file as 44.1 kHz stereo, one vector per channel.
 pub fn decode_stereo(path: &Path) -> Result<[Vec<f32>; 2]> {
+    stereo_up_to(path, MOST_SECONDS)
+}
+
+fn stereo_up_to(path: &Path, most: usize) -> Result<[Vec<f32>; 2]> {
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
-        .args(["-map", "0:a:0", "-ac", "2", "-ar", "44100", "-f", "f32le", "-"])
+        .args(["-map", "0:a:0", "-ac", "2", "-ar", "44100", "-t"])
+        // A second more than allowed, to tell a longer one.
+        .arg((most + 1).to_string())
+        .args(["-f", "f32le", "-"])
         .output()
         .context("Could not start ffmpeg. Install it and make sure it is on PATH.")?;
     if !output.status.success() {
@@ -24,6 +37,9 @@ pub fn decode_stereo(path: &Path) -> Result<[Vec<f32>; 2]> {
     }
     if channels[0].is_empty() {
         bail!("{} holds no audio.", path.display());
+    }
+    if channels[0].len() > most * SAMPLE_RATE {
+        bail!("{} is too long: {} minutes at most.", path.display(), most / 60);
     }
     Ok(channels)
 }
@@ -76,4 +92,18 @@ pub fn read_mono(path: &Path) -> Result<Vec<f32>> {
         bail!("{} is not a vocals file this program wrote.", path.display());
     }
     Ok(reader.samples::<f32>().collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_a_recording_past_the_limit() {
+        let path = std::env::temp_dir().join(format!("alignlyrics-long-{}.wav", std::process::id()));
+        write_mono(&path, &vec![0.0; SAMPLE_RATE * 3]).unwrap();
+        assert_eq!(stereo_up_to(&path, 3).unwrap()[0].len(), SAMPLE_RATE * 3);
+        assert!(stereo_up_to(&path, 2).is_err());
+        let _ = std::fs::remove_file(path);
+    }
 }

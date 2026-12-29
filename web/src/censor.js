@@ -63,7 +63,8 @@ const plain = (word) => word.normalize('NFC').toLowerCase();
 
 /** Whether a list of one of these languages has this word. */
 function listed(word, langs) {
-  const w = plain(word);
+  // Cut short, as some rules take forever over a made-up word of many letters.
+  const w = plain(word).slice(0, 40);
   const fits = (rule) => new RegExp(`^(?:${rule.source})$`, 'u').test(w);
   return ANYWHERE.some(fits) || langs.some((code) => EXACT[code]?.has(w) || RULES[code]?.some(fits));
 }

@@ -215,7 +215,10 @@ async fn save_cookie(State(app): State<Arc<App>>, Extension(who): Extension<Who>
         return Err(fail(StatusCode::BAD_REQUEST, "That isn't a signed-in YouTube Music cookie. It has a part named __Secure-3PAPISID."));
     }
     write(&path, &cookie)?;
-    forget_normal_copies();
+    // Only the owner's cookie decides which copies are kept.
+    if who.owner() {
+        forget_normal_copies();
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1065,6 +1068,8 @@ fn fetch(app: &App, who: &Who, id: &str, hint: &Hint) -> Result<Got, Failure> {
     static BUSY: Mutex<Option<HashMap<String, Arc<Mutex<()>>>>> = Mutex::new(None);
     let lock = BUSY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().entry(id.to_string()).or_default().clone();
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // The locks nobody holds are let go, or the list only grows.
+    BUSY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().retain(|_, one| Arc::strong_count(one) > 1);
     let folder = cache();
     std::fs::create_dir_all(&folder).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let key = key(id);
@@ -1240,26 +1245,56 @@ fn is_cover(url: &str, server: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let ours = server.split("//").nth(1).and_then(|s| s.split('/').next());
-    ["googleusercontent.com", "ytimg.com", "ggpht.com", "tidal.com"]
+    // Only a plain name can be one of these: `[::1].ytimg.com` or `who@host` go somewhere else.
+    let plain = host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let known = ["googleusercontent.com", "ytimg.com", "ggpht.com", "tidal.com"]
         .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
-        || Some(host) == ours
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+    (plain && known) || Some(host) == ours
+}
+
+/// Kinds of picture that can't run anything when opened by themselves, which SVG can.
+fn is_picture(kind: &str) -> bool {
+    let kind = kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    matches!(kind.as_str(), "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/avif")
 }
 
 /// A cover by way of this server, which lets the page take its colours.
 async fn art(State(app): State<Arc<App>>, Query(wanted): Query<Art>) -> Result<Response, Failure> {
-    if !is_cover(&wanted.u, &app.sources.undertow) {
-        return Err(fail(StatusCode::BAD_REQUEST, "That isn't a cover."));
-    }
     blocking(move || {
         let failed = |e: ureq::Error| fail(StatusCode::BAD_GATEWAY, e);
-        let response = sources::agent().get(&wanted.u).call().map_err(failed)?;
+        let agent = sources::agent();
+        let mut url = wanted.u;
+        let mut hops = 0;
+        // Each place it is sent on to has to be a place covers come from too.
+        let response = loop {
+            if !is_cover(&url, &app.sources.undertow) {
+                return Err(fail(StatusCode::BAD_REQUEST, "That isn't a cover."));
+            }
+            let response = agent.get(&url).config().max_redirects(0).build().call().map_err(failed)?;
+            let next = response.headers().get(header::LOCATION).and_then(|v| v.to_str().ok());
+            match next {
+                Some(next) if response.status().is_redirection() && hops < 5 => {
+                    url = match next.strip_prefix('/').filter(|n| !n.starts_with('/')) {
+                        Some(path) => format!("https://{}/{path}", url["https://".len()..].split(['/', '?', '#']).next().unwrap_or_default()),
+                        None => next.to_string(),
+                    };
+                    hops += 1;
+                }
+                _ => break response,
+            }
+        };
         let kind = response.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-        if !response.status().is_success() || !kind.starts_with("image/") {
+        if !response.status().is_success() || !is_picture(&kind) {
             return Err(fail(StatusCode::NOT_FOUND, "No cover."));
         }
         let bytes = response.into_body().with_config().limit(10 * 1024 * 1024).read_to_vec().map_err(failed)?;
-        let headers = [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "max-age=86400".into())];
+        let headers = [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "max-age=86400".into()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+            (header::CONTENT_SECURITY_POLICY, "sandbox".into()),
+        ];
         Ok((headers, bytes).into_response())
     })
     .await
@@ -1370,6 +1405,10 @@ mod tests {
     fn only_fetches_covers() {
         let server = "https://music.example/v1";
         assert!(is_cover("https://lh3.googleusercontent.com/a", server));
+        for no in ["https://[::1].ytimg.com/a", "https://10.0.0.1\\.ytimg.com/a", "https://who@host.ytimg.com/a"] {
+            assert!(!is_cover(no, server), "{no}");
+        }
+        assert!(is_picture("image/JPEG; q=1") && !is_picture("image/svg+xml") && !is_picture("text/html"));
         assert!(is_cover("https://music.example/art/1", server));
         for no in ["http://i.ytimg.com/a", "https://evil.com/i.ytimg.com", "https://ytimg.com.evil.com/a", "https://127.0.0.1/a", "https://i.ytimg.com@evil.com/a"] {
             assert!(!is_cover(no, server), "{no}");

@@ -122,7 +122,7 @@ impl Translator {
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        std::fs::write(&self.file, serde_json::to_string_pretty(settings)?)
+        crate::library::write_secret(&self.file, serde_json::to_string_pretty(settings)?)
     }
 
     /// The models Ollama has, or none when it isn't running.

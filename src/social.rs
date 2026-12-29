@@ -49,7 +49,8 @@ impl Track {
             id: line(&self.id, 300),
             title: line(&self.title, 200),
             artists: line(&self.artists, 200),
-            cover: self.cover.filter(|c| c.len() <= 1000 && (c.starts_with("https://") || c.starts_with("/api/songs/") || c.starts_with("/api/details/cover/"))),
+            // Nothing that would step out of those two addresses.
+            cover: self.cover.filter(|c| c.len() <= 1000 && !c.contains("..") && !c.contains('\\') && !c.to_ascii_lowercase().contains("%2e") && (c.starts_with("https://") || c.starts_with("/api/songs/") || c.starts_with("/api/details/cover/"))),
             file: self.file.map(|f| line(&f, 300)).filter(|f| !f.is_empty()),
         };
         if track.id.is_empty() || track.title.is_empty() {

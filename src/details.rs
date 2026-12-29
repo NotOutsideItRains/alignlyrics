@@ -27,6 +27,8 @@ const LARGEST_PICTURE: usize = 10 * 1024 * 1024;
 /// Older versions kept for undo.
 const HISTORY: usize = 20;
 const MOST: usize = 20_000;
+/// Chosen covers kept on disk.
+const MOST_COVERS: usize = 5_000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub(crate) struct Details {
@@ -309,8 +311,11 @@ fn keep(store: &mut Store, keys: &[String], version: Version) -> Result<usize, F
         }
     }
     entry.versions.push(version);
-    let extra = entry.versions.len().saturating_sub(HISTORY);
-    entry.versions.drain(..extra);
+    // Past the limit, one account's saves in a row go first, so nobody pushes out others' work.
+    while entry.versions.len() > HISTORY {
+        let own = entry.versions.windows(2).position(|pair| pair[0].by == pair[1].by);
+        entry.versions.remove(own.unwrap_or(0));
+    }
     Ok(at)
 }
 
@@ -379,10 +384,13 @@ async fn upload(State(app): State<Arc<App>>, body: Bytes) -> Result<Json<Picture
         let kept = folder.join(&name);
         if !kept.is_file() {
             let _one = lock();
+            if folder.read_dir().map_err(broken)?.count() >= MOST_COVERS {
+                return Err(fail(StatusCode::INSUFFICIENT_STORAGE, "Too many covers have been added."));
+            }
             let (from, part) = (folder.join("upload.part"), folder.join("cover.part.jpg"));
             std::fs::write(&from, &body).map_err(broken)?;
             let done = std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-nostdin", "-y", "-f", kind, "-i"])
+                .args(["-v", "error", "-nostdin", "-y", "-max_pixels", crate::audio::MOST_PIXELS, "-f", kind, "-i"])
                 .arg(&from)
                 .args(["-frames:v", "1", "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(1000,iw)':-2"])
                 .arg(&part)
@@ -411,7 +419,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/details", get(show).put(save).delete(undo))
         .route("/api/details/all", get(all))
-        .route("/api/details/cover", post(upload))
+        .route("/api/details/cover", post(upload).layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)))
         .route("/api/details/cover/{name}", get(picture))
 }
 

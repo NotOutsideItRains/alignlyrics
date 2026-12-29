@@ -15,6 +15,7 @@ use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tower::ServiceExt;
@@ -122,6 +123,12 @@ pub struct Export {
 struct Queue {
     all: Vec<Export>,
     working: bool,
+}
+
+static PORT: AtomicU16 = AtomicU16::new(0);
+
+pub(crate) fn listening(port: u16) {
+    PORT.store(port, Ordering::Relaxed);
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue { all: Vec::new(), working: false });
@@ -373,7 +380,9 @@ async fn ask(
     Json(wanted): Json<Wanted>,
 ) -> Result<StatusCode, Failure> {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let port = host.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(8317);
+    // The port this server listens on; the header, which anyone writes, only where it isn't known.
+    let said = host.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(8317);
+    let port = Some(PORT.load(Ordering::Relaxed)).filter(|p| *p != 0).unwrap_or(said);
     let charge = app.accounts.charge(&who, Work::Video)?;
     enqueue(&app, who, wanted, port, charge)?;
     Ok(StatusCode::ACCEPTED)
@@ -388,6 +397,14 @@ pub(crate) fn enqueue(app: &Arc<App>, who: Who, mut wanted: Wanted, port: u16, c
     {
         return Err(fail(StatusCode::BAD_REQUEST, "That isn't a video that can be made."));
     }
+    // All of it is kept for as long as the video is listed.
+    let short = [&wanted.song, &wanted.motion, &wanted.theme, &wanted.lang].iter().all(|s| s.len() <= 1024)
+        && wanted.sound.as_ref().is_none_or(|s| s.len() <= 16)
+        && wanted.mask.len() <= 2000
+        && wanted.mask.iter().all(|w| w.len() <= 200);
+    if !short {
+        return Err(fail(StatusCode::BAD_REQUEST, "That isn't a video that can be made."));
+    }
     wanted.title = wanted.title.chars().filter(|c| !c.is_control()).take(120).collect();
     let mut name = [0u8; 8];
     getrandom::fill(&mut name).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -397,6 +414,13 @@ pub(crate) fn enqueue(app: &Arc<App>, who: Who, mut wanted: Wanted, port: u16, c
         if queue.all.iter().filter(|e| e.stage != "failed").count() >= MOST_WAITING {
             return Err(fail(StatusCode::TOO_MANY_REQUESTS, "Ten videos are already waiting. Let some finish first."));
         }
+        // Only the last few failures are kept to be read.
+        let mut failed = queue.all.iter().filter(|e| e.stage == "failed" && e.account == who.id).count();
+        queue.all.retain(|e| {
+            let old = e.stage == "failed" && e.account == who.id && failed > 5;
+            failed -= usize::from(old);
+            !old
+        });
         let folder = app.folder.join(FOLDER);
         let (account, pass) = (who.id, accounts::random(24)?);
         let (holder, refused, by) = (None, Vec::new(), None);
@@ -578,26 +602,37 @@ async fn cancel(Extension(who): Extension<Who>, UrlPath(id): UrlPath<String>) ->
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn progress(UrlPath(id): UrlPath<String>, percent: String) -> Result<StatusCode, Failure> {
-    let percent: u8 = percent.trim().parse().unwrap_or(0);
-    let there = change(&id, |e| {
-        e.percent = percent.min(100);
-        e.heard = Some(Instant::now());
-    });
-    there.then_some(StatusCode::NO_CONTENT).ok_or_else(|| fail(StatusCode::NOT_FOUND, "That video was cancelled."))
+/// The video this computer's browser is drawing, for the one who asked for it. The pass the
+/// browser brings acts as them.
+fn drawing<'a>(queue: &'a mut Queue, id: &str, who: &Who) -> Result<&'a mut Export, Failure> {
+    let ours = |e: &&mut Export| e.id == id && e.stage == "drawing" && e.holder.is_none() && (e.account == who.id || who.owner());
+    queue.all.iter_mut().find(ours).ok_or_else(|| fail(StatusCode::NOT_FOUND, "That video was cancelled."))
 }
 
-async fn gave_up(UrlPath(id): UrlPath<String>, why: String) -> StatusCode {
+async fn progress(Extension(who): Extension<Who>, UrlPath(id): UrlPath<String>, percent: String) -> Result<StatusCode, Failure> {
+    let mut queue = queue();
+    let e = drawing(&mut queue, &id, &who)?;
+    e.percent = percent.trim().parse::<u8>().unwrap_or(0).min(100);
+    e.heard = Some(Instant::now());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn gave_up(Extension(who): Extension<Who>, UrlPath(id): UrlPath<String>, why: String) -> Result<StatusCode, Failure> {
+    drawing(&mut queue(), &id, &who)?;
     stop(&id, why.chars().take(500).collect::<String>());
-    StatusCode::NO_CONTENT
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The pictures the hidden browser drew. Puts the video together and files it.
-async fn frames(State(app): State<Arc<App>>, UrlPath(id): UrlPath<String>, body: Bytes) -> Result<StatusCode, Failure> {
-    let export = queue().all.iter().find(|e| e.id == id && e.stage == "drawing").cloned();
-    let export = export.ok_or_else(|| fail(StatusCode::NOT_FOUND, "That video was cancelled."))?;
-    let song = app.song(&export.wanted.song)?;
-    change(&id, |e| e.stage = "encoding");
+async fn frames(State(app): State<Arc<App>>, Extension(who): Extension<Who>, UrlPath(id): UrlPath<String>, body: Bytes) -> Result<StatusCode, Failure> {
+    // Taken and marked under one lock, so only one set of pictures is ever accepted.
+    let export = {
+        let mut queue = queue();
+        let e = drawing(&mut queue, &id, &who)?;
+        e.stage = "encoding";
+        e.clone()
+    };
+    let song = app.song(&export.wanted.song).inspect_err(|_| stop(&id, "The song has gone."))?;
     // Carries on by itself, whoever is still listening.
     tokio::task::spawn_blocking(move || match crate::clip::render(&song, &body, export.over.as_ref()).and_then(|mp4| keep(&export, &mp4)) {
         Ok(()) => {
@@ -616,7 +651,15 @@ fn keep(export: &Export, mp4: &[u8]) -> anyhow::Result<()> {
     }
     std::fs::create_dir_all(&export.folder)?;
     let path = export.folder.join(format!("{}.mp4", export.id));
-    std::fs::write(&path, mp4)?;
+    let part = path.with_extension("part");
+    std::fs::write(&part, mp4)?;
+    // Looked at again, and filed under the same lock: a cancel meanwhile has had its refund.
+    let mut queue = queue();
+    if !queue.all.iter().any(|e| e.id == export.id && e.stage != "failed") {
+        let _ = std::fs::remove_file(&part);
+        return Ok(());
+    }
+    std::fs::rename(&part, &path)?;
     crate::say!("Video of \"{}\": done ({} KB)", export.wanted.song, mp4.len() >> 10);
     let Wanted { title, format, song, .. } = export.wanted.clone();
     let (by, size) = (export.account.clone(), mp4.len() as u64);
@@ -625,7 +668,7 @@ fn keep(export: &Export, mp4: &[u8]) -> anyhow::Result<()> {
     if let Some(charge) = &export.charge {
         charge.keep();
     }
-    queue().all.retain(|e| e.id != export.id);
+    queue.all.retain(|e| e.id != export.id);
     Ok(())
 }
 

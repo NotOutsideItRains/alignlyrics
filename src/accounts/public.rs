@@ -12,7 +12,11 @@ pub(super) type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
 
 /// Where a request comes from. The guard puts the visitor's own address here for a tunnel.
 pub(super) fn address_of(peer: &Peer) -> String {
-    peer.as_ref().map_or_else(String::new, |p| p.0 .0.ip().to_canonical().to_string())
+    peer.as_ref().map_or_else(String::new, |p| match p.0 .0.ip().to_canonical() {
+        // One connection is usually given 2^64 IPv6 addresses, so they are counted as one.
+        IpAddr::V6(a) => std::net::Ipv6Addr::from(u128::from(a) & !u128::from(u64::MAX)).to_string(),
+        a => a.to_string(),
+    })
 }
 
 /// One thing that is counted: what, how many are allowed, and for how long.
@@ -26,6 +30,12 @@ pub(super) fn by_name(name: &str, peer: &Peer) -> Count {
     // Strangers on the internet can't lock someone out at home, or the other way round.
     let home = peer.as_ref().is_none_or(|p| crate::server::is_home(p.0 .0.ip()));
     (format!("{name} {home}"), NAME_TRIES, NAME_WAIT)
+}
+
+/// Guesses at the current password, counted by the sign-in making them: whoever has one
+/// sign-in can't use up the owner's tries from another.
+pub(super) fn by_session(session: &str) -> Count {
+    (format!("password {session}"), NAME_TRIES, NAME_WAIT)
 }
 
 impl Accounts {

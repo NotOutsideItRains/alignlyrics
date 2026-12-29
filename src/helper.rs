@@ -441,7 +441,8 @@ fn as_opus(folder: &Path, audio: &[u8]) -> Result<Vec<u8>, Failure> {
     let (from, to) = (folder.join(format!("{name}.in")), folder.join(format!("{name}.opus")));
     std::fs::write(&from, audio).map_err(failed)?;
     let ran = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        // Only plain audio and video files: a playlist could point ffmpeg at other files here.
+        .args(["-v", "error", "-nostdin", "-y", "-format_whitelist", "mp3,wav,ogg,flac,mov,mp4,m4a,matroska,webm,aac,asf,aiff", "-i"])
         .arg(&from)
         .args(["-map", "0:a:0", "-map_metadata", "0", "-c:a", "libopus", "-b:a", "160k"])
         .arg(&to)

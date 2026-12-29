@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::fmt::Write as _;
 use std::io::Read;
 use std::time::Duration;
+use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// How far another service's copy may differ in length, in seconds.
@@ -203,8 +204,31 @@ fn lrcred_timed(ttml: &str) -> bool {
     ttml.contains("<p ") && !ttml.contains(r#"lrc:timing="None""#)
 }
 
+/// Whether YAML from a stranger can be built into a tree. An alias repeats everything it points
+/// at, so a few hundred bytes of them fill all memory. A Lyricsfile needs none, and is shallow.
+fn harmless(yaml: &str) -> bool {
+    if yaml.len() > crate::lrc::MOST_TEXT {
+        return false;
+    }
+    let mut parser = Parser::new_from_str(yaml);
+    let mut depth = 0u32;
+    loop {
+        match parser.next_token().map(|(event, _)| event) {
+            Ok(Event::StreamEnd) => return true,
+            Ok(Event::Alias(_)) | Err(_) => return false,
+            Ok(Event::SequenceStart(..) | Event::MappingStart(..)) if depth == 8 => return false,
+            Ok(Event::SequenceStart(..) | Event::MappingStart(..)) => depth += 1,
+            Ok(Event::SequenceEnd | Event::MappingEnd) => depth = depth.saturating_sub(1),
+            Ok(_) => {}
+        }
+    }
+}
+
 /// The word timings of a Lyricsfile, LRCLIB's own format.
 fn lyricsfile(yaml: &str) -> Vec<Line> {
+    if !harmless(yaml) {
+        return vec![];
+    }
     let Some(document) = YamlLoader::load_from_str(yaml).ok().and_then(|d| d.into_iter().next()) else { return vec![] };
     let ms = |v: &Yaml| v.as_i64().and_then(|n| u64::try_from(n).ok());
     document["lines"]
@@ -257,6 +281,8 @@ fn yrc(text: &str) -> Vec<Line> {
             let (begin, length): (u64, u64) = (begin.parse().ok()?, length.parse().ok()?);
             let mut words = vec![];
             let mut rest = rest;
+            // How far before the end of the row the last `,0)` starts, found once.
+            let tail = rest.rfind(",0)").map_or(usize::MAX, |i| rest.len() - i);
             while let Some((times, after)) = rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
                 let mut numbers = times.split(',').map(|n| n.parse::<u64>().ok());
                 let (at, long) = (numbers.next()??, numbers.next()??);
@@ -264,7 +290,7 @@ fn yrc(text: &str) -> Vec<Line> {
                 let end = after
                     .match_indices('(')
                     .map(|(i, _)| i)
-                    .find(|i| after[i + 1..].starts_with(|c: char| c.is_ascii_digit()) && after[*i..].contains(",0)"))
+                    .find(|i| after[i + 1..].starts_with(|c: char| c.is_ascii_digit()) && after.len() - i >= tail)
                     .unwrap_or(after.len());
                 words.push((at, at + long, after[..end].to_string()));
                 rest = &after[end..];
@@ -444,5 +470,15 @@ mod tests {
         let starts = lyricsfile("lines:\n- text: a b\n  start_ms: 1\n  end_ms: 9\n  words:\n  - {text: 'a ', start_ms: 1}\n  - {text: b, start_ms: 4}\n");
         assert_eq!(starts[0].words, [(1, 4, "a ".to_string()), (4, 9, "b".to_string())]);
         assert!(lyricsfile("lines:\n- text: no words\n  start_ms: 1\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod untrusted {
+    #[test]
+    fn refuses_yaml_that_grows() {
+        assert!(!super::harmless("a: &a [x, x]\nb: [*a, *a]\n"));
+        assert!(!super::harmless(&"[".repeat(1000)));
+        assert!(super::harmless("lines:\n- start_ms: 1\n  words:\n  - text: '*a & b'\n    start_ms: 1\n"));
     }
 }

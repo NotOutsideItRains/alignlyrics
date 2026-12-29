@@ -196,8 +196,13 @@ function wrap(ctx, text, max) {
     // A word wider than the whole line, as in languages written without spaces.
     while (ctx.measureText(row).width > max) {
       const letters = [...row];
-      let n = letters.length - 1;
-      while (n > 1 && ctx.measureText(letters.slice(0, n).join('')).width > max) n--;
+      // Halved down to the longest that fits, as a word can be thousands of letters.
+      let n = 1, most = letters.length - 1;
+      while (n < most) {
+        const half = Math.ceil((n + most) / 2);
+        if (ctx.measureText(letters.slice(0, half).join('')).width > max) most = half - 1;
+        else n = half;
+      }
       rows.push(letters.slice(0, n).join(''));
       row = letters.slice(n).join('');
     }

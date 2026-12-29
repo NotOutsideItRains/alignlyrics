@@ -30,6 +30,19 @@ fn seconds(s: &str) -> Option<f64> {
     s.split(':').try_fold(0.0, |total, part| Some(total * 60.0 + part.parse::<f64>().ok()?))
 }
 
+/// The most elements inside one another. Lyrics go about six deep; far more runs the program out of stack.
+const DEEPEST: usize = 32;
+/// The most bytes in one line's translation. It is copied to every line that says the same.
+pub const LONGEST_TRANSLATION: usize = 2_000;
+
+/// The file as a tree, unless it is bigger or deeper than any lyrics.
+fn open(text: &str) -> Result<Document<'_>> {
+    anyhow::ensure!(text.len() <= crate::lrc::MOST_TEXT, "That TTML is too big.");
+    let doc = Document::parse(text).context("That file isn't valid TTML.")?;
+    anyhow::ensure!(doc.descendants().all(|n| n.ancestors().nth(DEEPEST).is_none()), "That TTML is nested too deeply.");
+    Ok(doc)
+}
+
 fn times(node: Node) -> Option<(f64, f64)> {
     Some((seconds(node.attribute("begin")?)?, seconds(node.attribute("end")?)?))
 }
@@ -85,10 +98,10 @@ impl LocalName for Node<'_, '_> {
 }
 
 pub fn parse(text: &str) -> Result<Vec<Line>> {
-    let doc = Document::parse(text).context("That file isn't valid TTML.")?;
+    let doc = open(text)?;
     let body = doc.descendants().find(|n| n.has_tag_name_local("body")).context("The TTML has no body.")?;
     let mut lines = vec![];
-    for p in body.descendants().filter(|n| n.has_tag_name_local("p")) {
+    for p in body.descendants().filter(|n| n.has_tag_name_local("p")).take(crate::lrc::MOST_LINES) {
         let mut line = Line { at: p.range().start, ..Line::default() };
         line.key = p.attributes().find(|a| a.name() == "key").map(|a| a.value().to_string());
         gather(p, &mut line.words, &mut line.back);
@@ -127,15 +140,15 @@ fn escape(text: &str) -> String {
 /// The translation of each line into `lang`: the saved one, or else the file's own.
 pub fn translations(text: &str, lang: &str, saved: &HashMap<String, String>) -> Result<Vec<Option<String>>> {
     let lines = parse(text)?;
-    let own = carried(&Document::parse(text)?, lang);
-    let find = |l: &Line| saved.get(&l.text()).or_else(|| own.get(l.key.as_ref()?)).filter(|t| !t.is_empty()).cloned();
+    let own = carried(&open(text)?, lang);
+    let find = |l: &Line| saved.get(&l.text()).or_else(|| own.get(l.key.as_ref()?)).filter(|t| !t.is_empty() && t.len() <= LONGEST_TRANSLATION).cloned();
     Ok(lines.iter().map(find).collect())
 }
 
 /// The same TTML with its translations replaced by the ones into `lang`. Unchanged when there are none.
 /// The languages the file itself carries translations in.
 pub fn languages(text: &str) -> Vec<String> {
-    let Ok(doc) = Document::parse(text) else { return vec![] };
+    let Ok(doc) = open(text) else { return vec![] };
     doc.descendants()
         .filter(|n| n.tag_name().name() == "translation")
         .filter_map(|n| n.attributes().find(|a| a.name() == "lang").map(|a| a.value().to_string()))
@@ -148,7 +161,7 @@ pub fn translated(text: &str, lang: &str, saved: &HashMap<String, String>) -> Re
         return Ok(text.to_string());
     }
     let lines = parse(text)?;
-    let doc = Document::parse(text)?;
+    let doc = open(text)?;
     // Edits to the text, as (from, to, new), applied from the end so the places stay right.
     let mut edits: Vec<(usize, usize, String)> = doc
         .descendants()
@@ -197,11 +210,18 @@ pub fn translated(text: &str, lang: &str, saved: &HashMap<String, String>) -> Re
             edits.push((at, at, format!("<head><metadata>{block}</metadata></head>")));
         }
     }
-    edits.sort_by_key(|e| std::cmp::Reverse((e.0, e.1)));
-    let mut out = text.to_string();
+    // Written out in one pass: moving the rest of the file up for every edit takes far too long.
+    edits.sort_by_key(|e| (e.0, e.1));
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
     for (from, to, new) in edits {
-        out.replace_range(from..to, &new);
+        if from > done {
+            out += &text[done..from];
+        }
+        out += &new;
+        done = done.max(to);
     }
+    out += &text[done..];
     Ok(out)
 }
 
@@ -219,6 +239,14 @@ mod tests {
         assert_eq!(lines[0].text(), "drooling now");
         assert_eq!(lines[0].words[0].end, 2.0);
         assert_eq!(lines[0].back[0].text, "(yeah)");
+    }
+
+    #[test]
+    fn refuses_files_nested_too_deeply() {
+        let n = 100_000;
+        let deep = format!("<tt><body><p>{}{}</p></body></tt>", "<span role=\"x-bg\">".repeat(n), "</span>".repeat(n));
+        assert!(parse(&deep).is_err());
+        assert!(languages(&deep).is_empty());
     }
 
     #[test]

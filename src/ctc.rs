@@ -7,6 +7,8 @@ pub struct Emissions {
     pub classes: usize,
 }
 
+const MOST_CELLS: usize = 1 << 31;
+
 /// Each token's first frame and the frame after its last, or None when they can't fit.
 pub fn align(emissions: &Emissions, tokens: &[usize]) -> Option<Vec<(usize, usize)>> {
     const UNREACHED: f64 = -1e30;
@@ -17,6 +19,10 @@ pub fn align(emissions: &Emissions, tokens: &[usize]) -> Option<Vec<(usize, usiz
     }
     // A blank before, between and after the tokens; the one between two different tokens may be skipped.
     let states = 2 * tokens.len() + 1;
+    // The table below takes a quarter of this many bytes. A long, wordy song needs well under half.
+    if frames.saturating_mul(states) > MOST_CELLS {
+        return None;
+    }
     let class = |s: usize| if s % 2 == 1 { tokens[s / 2] } else { 0 };
     let can_skip = |s: usize| s % 2 == 1 && s > 1 && tokens[s / 2] != tokens[s / 2 - 1];
     // Two bits a state and frame.

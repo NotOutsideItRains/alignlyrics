@@ -6,6 +6,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use ort::{session::Session, value::Tensor};
 use realfft::RealFftPlanner;
+use sha1::{Digest, Sha1};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -17,6 +18,8 @@ pub const MODEL_URL: &str =
     "https://github.com/TeamBitChord/BitChord-PC/releases/download/v1.12/model_beat_this_final0_q8.onnx";
 /// Its size, so that a half or a different download is never loaded.
 const MODEL_SIZE: u64 = 23_138_816;
+/// And its SHA-1, so that another file of that size isn't either.
+const MODEL_SHA1: &str = "6642d2710f53e4f6af0e1edcd850dd1678a824a7";
 
 const RATE: usize = 22_050;
 const FFT: usize = 1024;
@@ -60,6 +63,9 @@ pub fn fetch_model(to: &Path) -> Result<()> {
     if data.len() as u64 != MODEL_SIZE {
         bail!("The beat model arrived incomplete.");
     }
+    if Sha1::digest(&data).iter().map(|b| format!("{b:02x}")).collect::<String>() != MODEL_SHA1 {
+        bail!("The beat model that arrived is a different file.");
+    }
     std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
     let part = to.with_extension("part");
     std::fs::write(&part, data)?;
@@ -70,11 +76,16 @@ fn decode(path: &Path) -> Result<Vec<f32>> {
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
-        .args(["-map", "0:a:0", "-ac", "1", "-ar", "22050", "-f", "f32le", "-"])
+        .args(["-map", "0:a:0", "-ac", "1", "-ar", "22050", "-t"])
+        .arg((crate::audio::MOST_SECONDS + 1).to_string())
+        .args(["-f", "f32le", "-"])
         .output()
         .context("Could not start ffmpeg.")?;
     if !output.status.success() || output.stdout.len() < 4 * RATE {
         bail!("ffmpeg could not read the song.");
+    }
+    if output.stdout.len() > 4 * RATE * crate::audio::MOST_SECONDS {
+        bail!("The song is too long to mix.");
     }
     Ok(output.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
 }

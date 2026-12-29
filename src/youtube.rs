@@ -142,6 +142,8 @@ fn attempt(id: &str, folder: &Path, stem: &str, signed: Option<(&str, &str, &str
     let scratch = Scratch::new(&format!("audio-{stem}"))?;
     let mut command = if signed.is_some() { video::yt_dlp_warning() } else { video::yt_dlp() };
     command.args(["--no-playlist", "--no-part", "--force-overwrites", "-x", "--no-simulate", "--print", "%(format_id)s"]);
+    // No live streams or recordings of hours, which would fill the disk.
+    command.args(["--match-filter", "!is_live & duration<=?1800", "--max-filesize", "500M"]);
     let page = match signed {
         Some((cookie, clients, formats)) => {
             let jar = scratch.0.join("cookies.txt");

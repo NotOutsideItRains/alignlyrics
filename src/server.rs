@@ -34,6 +34,8 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 const MAX_UPLOAD: usize = 512 * 1024 * 1024;
+/// What any other request may send. Routes that take more say so.
+const MOST_BODY: usize = 2 * 1024 * 1024;
 
 pub(crate) struct App {
     /// The songs folder.
@@ -364,7 +366,7 @@ fn percent(name: &str) -> String {
 fn extract_picture(song: &Path, out: &Path) -> bool {
     let part = out.with_extension("part.jpg");
     let done = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        .args(["-v", "error", "-nostdin", "-y", "-max_pixels", crate::audio::MOST_PIXELS, "-i"])
         .arg(song)
         .args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(640,iw)':-2"])
         .arg(&part)
@@ -556,7 +558,7 @@ fn keep_private(path: &Path, text: &str) -> Result<(), Failure> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(failed)?;
     }
-    std::fs::write(path, text).map_err(failed)
+    crate::library::write_secret(&path, text).map_err(failed)
 }
 
 #[derive(Serialize)]
@@ -767,8 +769,10 @@ async fn translation(
     lines_in(&song, source, &language(&lang)?).map(Json)
 }
 
-fn keep(app: &App, song: &Path, lang: &str, pairs: impl IntoIterator<Item = (String, String)>) -> Result<(), Failure> {
-    let _held = app.importing.lock().unwrap_or_else(|e| e.into_inner());
+fn keep(song: &Path, lang: &str, pairs: impl IntoIterator<Item = (String, String)>) -> Result<(), Failure> {
+    // A lock of its own: an import holds its one for as long as a download takes.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = library::translations(song);
     let into = all.entry(lang.to_string()).or_default();
     for (line, translation) in pairs {
@@ -810,12 +814,15 @@ async fn edit_translation(
     let song = app.song(&file)?;
     let lang = language(&lang)?;
     let source = Source::pick(&song, which.source.as_deref());
+    if typed.iter().any(|line| line.len() > crate::ttml::LONGEST_TRANSLATION) {
+        return Err(fail(StatusCode::BAD_REQUEST, "A translated line is too long."));
+    }
     let lines = lines_in(&song, source, &lang)?;
     if lines.len() != typed.len() {
         return Err(fail(StatusCode::CONFLICT, "The lyrics changed. Open them again."));
     }
     let changed = lines.into_iter().zip(typed).filter(|(l, new)| l.translation.as_deref().unwrap_or("") != new.trim());
-    keep(&app, &song, &lang, changed.map(|(l, new)| (l.text, new)))?;
+    keep(&song, &lang, changed.map(|(l, new)| (l.text, new)))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -831,8 +838,9 @@ async fn translate(
         let lang = language(&lang)?;
         let source = Source::pick(&song, which.source.as_deref());
         let mut wanted: Vec<String> = vec![];
+        let mut listed = HashSet::new();
         for line in lines_in(&song, source, &lang)? {
-            if (how.again || line.translation.is_none()) && !wanted.contains(&line.text) {
+            if (how.again || line.translation.is_none()) && listed.insert(line.text.clone()) {
                 wanted.push(line.text);
             }
         }
@@ -840,7 +848,7 @@ async fn translate(
             return Ok(StatusCode::NO_CONTENT);
         }
         let done = app.person(&who).translator.translate(&wanted, &lang).map_err(upstream)?;
-        keep(&app, &song, &lang, wanted.into_iter().zip(done))?;
+        keep(&song, &lang, wanted.into_iter().zip(done))?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -860,7 +868,7 @@ async fn save_deepl_key(State(app): State<Arc<App>>, Extension(who): Extension<W
     let path = &app.person(&who).translator.deepl.key_file;
     let folder = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder)
-        .and_then(|()| std::fs::write(path, key.trim()))
+        .and_then(|()| crate::library::write_secret(&path, key.trim()))
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1330,6 +1338,9 @@ struct Import {
 struct Imported {
     file: String,
     notes: Vec<String>,
+    /// Whether this request downloaded it, told while nobody else could add it.
+    #[serde(skip)]
+    new: bool,
 }
 
 /// Downloads a search result into the folder, then looks for its lyrics.
@@ -1353,6 +1364,7 @@ fn fetch_song(app: &App, sources: &Sources, id: &str) -> Result<Imported, Failur
     let songs = app.songs().map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let same = |name: &str| name.to_lowercase() == stem.to_lowercase();
     let kept = |song: &Song| song.source.as_deref() == Some(id) || same(&song.name);
+    let mut new = false;
     let (file, song) = match songs.into_iter().find(|song| song.audio && kept(song)) {
         Some(song) => {
             notes.push("That song is already in the folder.".to_string());
@@ -1368,6 +1380,7 @@ fn fetch_song(app: &App, sources: &Sources, id: &str) -> Result<Imported, Failur
             // Leaves no empty folder behind when the download fails.
             let _ = std::fs::remove_dir(&home);
             let file = downloaded?;
+            new = true;
             let song = home.join(&file);
             app.tidy();
             (file, song)
@@ -1401,10 +1414,10 @@ fn fetch_song(app: &App, sources: &Sources, id: &str) -> Result<Imported, Failur
     }
     if beside(&song, OWN).is_file() {
         notes.push("Using your TTML for this song.".to_string());
-        return Ok(Imported { file, notes });
+        return Ok(Imported { file, notes, new });
     }
     if lyrics_of(&song).is_some() {
-        return Ok(Imported { file, notes });
+        return Ok(Imported { file, notes, new });
     }
     let (lyrics, more) = sources.lyrics(&track);
     match lyrics {
@@ -1421,16 +1434,22 @@ fn fetch_song(app: &App, sources: &Sources, id: &str) -> Result<Imported, Failur
             notes.push("No lyrics found. Paste them to time this song.".to_string());
         }
     }
-    Ok(Imported { file, notes })
+    Ok(Imported { file, notes, new })
 }
 
 async fn import(State(app): State<Arc<App>>, Extension(who): Extension<Who>, Json(wanted): Json<Import>) -> Result<Json<Imported>, Failure> {
+    // Each account's wait their turn here, where waiting holds no thread the others need.
+    static TURNS: std::sync::Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>> = std::sync::Mutex::new(BTreeMap::new());
+    let turn = TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(who.id.clone()).or_default().clone();
+    let turn = turn.lock_owned().await;
+    // Who pays is settled now: a bot removed while this waits still counts against its manager.
+    let payer = app.accounts.payer(&who.id);
     blocking(move || {
+        let _turn = turn;
         crate::work::has_room(&app, &who)?;
-        let before: HashSet<String> = app.songs().map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?.into_iter().map(|s| s.file).collect();
         let mut got = fetch_song(&app, &app.person(&who).sources, &wanted.id)?;
-        if app.accounts.payer(&who.id) != accounts::OWNER && !before.contains(&got.file) {
-            got.file = crate::work::shrink(&app, &who, &got.file)?;
+        if payer != accounts::OWNER && got.new {
+            got.file = crate::work::shrink(&app, &payer, &got.file)?;
         }
         Ok(Json(got))
     })
@@ -1459,9 +1478,19 @@ async fn upload(
     if !plain || !(is_lyrics || is_audio(path)) {
         return Err(fail(StatusCode::BAD_REQUEST, "Add an audio file, or lyrics as .ttml, .lrc or .txt."));
     }
+    // A name ending like one of the files kept beside a song would be taken for it.
+    if name.to_lowercase().ends_with(crate::library::ENHANCED) {
+        return Err(fail(StatusCode::BAD_REQUEST, "Add lyrics as .ttml, .lrc or .txt."));
+    }
+    if is_lyrics && body.len() > crate::lrc::MOST_TEXT {
+        return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "Those lyrics are too big to be a song's."));
+    }
     if own && !std::str::from_utf8(&body).is_ok_and(|text| text.contains("<tt")) {
         return Err(fail(StatusCode::BAD_REQUEST, "That file isn't TTML."));
     }
+    // Held until the file is counted, so uploads side by side can't all fit in the same room.
+    static ADDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _adding = is_audio(path).then(|| ADDING.lock().unwrap_or_else(|e| e.into_inner()));
     if is_audio(path) {
         crate::work::may_add(&app, &who, path, &body)?;
     }
@@ -1576,7 +1605,8 @@ async fn guard(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, 
         // The visitor's address is believed only from a tunnel running here, or the one the owner named.
         let named = app.accounts.tunnel().is_some_and(|t| peer.is_some_and(|p| p.to_canonical() == t));
         let told = text(HeaderName::from_static("cf-connecting-ip")).and_then(|v| v.parse::<IpAddr>().ok());
-        let seen = told.filter(|t| (local || named) && !t.to_canonical().is_loopback()).or(peer.filter(|_| !local));
+        // A proxy at home that says nothing is not its visitor, who is out on the internet.
+        let seen = told.filter(|t| (local || named) && !t.to_canonical().is_loopback()).or(peer.filter(|p| !local && !is_home(*p)));
         let seen = seen.unwrap_or(IpAddr::from([192, 0, 2, 1]));
         request.extensions_mut().insert(ConnectInfo(SocketAddr::new(seen, 0)));
         Some(seen)
@@ -1636,6 +1666,12 @@ async fn guard(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, 
     let name = who.as_ref().and_then(|w| app.accounts.public(&w.id)).map_or_else(|| "someone".to_string(), |p| p.said());
     let mut response = next.run(request).await;
     response = note(response, asked, &name, peer).await;
+    // A lyrics file is someone's upload: opened by itself, it must not run as a page of this site.
+    let headers = response.headers_mut();
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if headers.get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"application/ttml+xml")) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    }
     if outside && secure {
         only_over_https(response.headers_mut());
     }
@@ -1756,7 +1792,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/key", put(save_key))
         .route("/api/eclipse", get(eclipse_link).put(save_eclipse_link))
         .route("/api/import", post(import))
-        .route("/api/files/{name}", put(upload))
+        .route("/api/files/{name}", put(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/api/songs/{song}", delete(remove))
         .route("/api/songs/{song}/align", post(align))
         .route("/api/songs/{song}/art", get(art))
@@ -1800,7 +1836,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/discord", get(crate::discord::choice).put(crate::discord::choose))
         .route("/api/settings", get(settings).put(save_settings))
         .route("/api/ollama-models", get(ollama_models))
-                .layer(DefaultBodyLimit::max(MAX_UPLOAD))
+                .layer(DefaultBodyLimit::max(MOST_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -1935,6 +1971,11 @@ pub(crate) fn film_here(
     let deepl = DeepL { server: None, key_file: settings.join("deepl"), env: false };
     let translator = Translator { file: settings.join("translator.json"), deepl, google: None, addresses: None };
     let accounts = Accounts::open(settings)?;
+    // Set up before anything listens, with passwords nobody knows, so no other program can.
+    let nobody = |name: &str| -> Result<accounts::New> {
+        Ok(accounts::New { username: name.into(), name: String::new(), password: accounts::random(32).map_err(|(_, why)| anyhow::anyhow!(why))? })
+    };
+    let _ = accounts.first(&nobody("admin")?, &nobody("me")?);
     let (job, importing, watching, progress) = Default::default();
     let app = Arc::new(App { folder, loose: None, models: settings.into(), job, sources, translator, accounts, work: Default::default(), shared: None, importing, watching, progress, redo: Default::default() });
     let runtime = tokio::runtime::Runtime::new()?;
@@ -2005,6 +2046,7 @@ pub fn run(folder: PathBuf, loose: Option<PathBuf>, models: PathBuf, port: u16, 
             .await
             .with_context(|| format!("Could not use port {port}. Is AlignLyrics already running?"))?;
         let url = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+        crate::exports::listening(listener.local_addr()?.port());
         crate::say!("AlignLyrics is running at {url}\nSongs folder: {}\nClose this window to stop it.", app.folder.display());
         if let Some(port) = lan {
             if let Some(address) = network_address() {
@@ -2055,17 +2097,26 @@ mod tests {
     }
 
     async fn status(method: &str, uri: &str, headers: &[(&str, &str)], folder: &Path) -> StatusCode {
+        status_with(method, uri, headers, Body::from("x"), folder).await
+    }
+
+    fn test_app(folder: &Path) -> (Arc<App>, String) {
         let sources = Sources { undertow: String::new(), lrclib: String::new(), key_file: folder.join("no-key"), env: false, owner: None };
         let (job, importing, watching, progress) = Default::default();
         let deepl = DeepL { server: None, key_file: folder.join("no-deepl"), env: false };
         let translator = Translator { file: folder.join("no-settings"), deepl, google: None, addresses: None };
         let (accounts, cookie) = accounts(folder);
         let app = App { accounts, work: Default::default(), folder: folder.into(), loose: None, models: folder.into(), job, sources, translator, shared: None, importing, watching, progress, redo: Default::default() };
+        (Arc::new(app), cookie)
+    }
+
+    async fn status_with(method: &str, uri: &str, headers: &[(&str, &str)], body: Body, folder: &Path) -> StatusCode {
+        let (app, cookie) = test_app(folder);
         let mut request = Request::builder().method(method).uri(uri).header("cookie", cookie);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        router(Arc::new(app)).oneshot(request.body(Body::from("x")).unwrap()).await.unwrap().status()
+        router(app).oneshot(request.body(body).unwrap()).await.unwrap().status()
     }
 
     #[tokio::test]
@@ -2090,6 +2141,51 @@ mod tests {
         }
         assert_eq!(status("GET", "/api/songs/a.mp3/audio", &[host], &folder).await, StatusCode::OK);
         assert_eq!(status("GET", "/api/songs/..%2Fa.mp3/audio", &[host], &folder).await, StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Nobody can make the server hold a large request, least of all before signing in.
+    #[tokio::test]
+    async fn a_new_password_ends_what_the_old_one_made() {
+        let folder = std::env::temp_dir().join(format!("alignlyrics-password-{}", std::process::id()));
+        let (app, cookie) = test_app(&folder);
+        let send = |method: &str, uri: &str, cookie: &str, body: &str| {
+            let request = Request::builder().method(method).uri(uri).header("cookie", cookie).header("content-type", "application/json");
+            let request = request.header("host", "127.0.0.1:8317").header("origin", "http://127.0.0.1:8317");
+            router(app.clone()).oneshot(request.body(Body::from(body.to_string())).unwrap())
+        };
+        let made = send("POST", "/api/account/bots", &cookie, r#"{"username":"helper","name":"","about":"","uses":["read"]}"#).await.unwrap();
+        assert_eq!(made.status(), StatusCode::OK);
+        let made: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(made.into_body(), 4096).await.unwrap()).unwrap();
+        let bearer = format!("Bearer {}", made["key"].as_str().unwrap());
+        let as_bot = || router(app.clone()).oneshot(Request::builder().uri("/api/bot/me").header("host", "127.0.0.1:8317").header("authorization", &bearer).body(Body::empty()).unwrap());
+        assert_eq!(as_bot().await.unwrap().status(), StatusCode::OK);
+        let changed = send("PUT", "/api/account/password", &cookie, r#"{"old":"password1","new":"password2"}"#).await.unwrap();
+        assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+        assert_eq!(as_bot().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        // The old sign-in is over, and guessing from a new one runs out.
+        let new = changed.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+        let guess = r#"{"old":"wrong","new":"password3"}"#;
+        assert_eq!(send("PUT", "/api/account/password", &cookie, guess).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        for _ in 0..5 {
+            assert_eq!(send("PUT", "/api/account/password", &new, guess).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(send("PUT", "/api/account/password", &new, guess).await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn keeps_requests_small() {
+        let folder = std::env::temp_dir().join(format!("alignlyrics-small-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let headers = [("host", "127.0.0.1:8317"), ("origin", "http://127.0.0.1:8317"), ("content-type", "application/json")];
+        let large = |bytes: usize| Body::from(format!("\"{}\"", "a".repeat(bytes)));
+        for uri in ["/api/account/login", "/api/account/setup", "/api/account/invite", "/api/account/join"] {
+            assert_eq!(status_with("POST", uri, &headers, large(64 * 1024), &folder).await, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        }
+        assert_eq!(status_with("PUT", "/api/settings", &headers, large(3 << 20), &folder).await, StatusCode::PAYLOAD_TOO_LARGE);
+        // A song may still be large.
+        assert_eq!(status_with("PUT", "/api/files/a.mp3", &headers, large(3 << 20), &folder).await, StatusCode::CREATED);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

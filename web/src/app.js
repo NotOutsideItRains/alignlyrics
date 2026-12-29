@@ -1898,7 +1898,8 @@ for (const logo of document.querySelectorAll('#shell .logo')) {
 
 // The hidden browser on the computer opens the page like this to draw a video, and needs nothing else of it.
 const drawing = new URLSearchParams(location.search).get('render');
-if (drawing) renderJob(drawing, { call, url, names });
+// Only a video's id, or a link could put it in the middle of any address the page posts to.
+if (drawing && /^[0-9a-f]{1,40}$/.test(drawing)) renderJob(drawing, { call, url, names });
 else guard(async () => {
   const found = await json('/api/account/session');
   // The admin's account only manages accounts, which is on a page of its own.
