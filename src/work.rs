@@ -353,6 +353,13 @@ pub(crate) fn erase(folder: &Path, gone: &[String]) {
         if added.is_some_and(|a| gone.contains(&a.by)) {
             note(&song, removed);
         }
+        let info = std::fs::read_to_string(beside(&song, VIDEO_INFO)).ok();
+        if let Some(mut video) = info.and_then(|t| serde_json::from_str::<Option<crate::video::Video>>(&t).ok()).flatten() {
+            if video.by.as_ref().is_some_and(|by| gone.contains(by)) {
+                video.by = Some(removed.into());
+                let _ = std::fs::write(beside(&song, VIDEO_INFO), serde_json::to_vec(&Some(video)).unwrap_or_default());
+            }
+        }
     }
 }
 
@@ -944,14 +951,31 @@ struct Added {
     by: String,
 }
 
-/// How many bytes of audio an account has added.
+/// The size of the video an account uploaded for a song, or nothing.
+fn uploaded(app_video: &Path, by: &str) -> u64 {
+    let info = std::fs::read_to_string(beside(app_video, VIDEO_INFO)).ok();
+    let video = info.and_then(|t| serde_json::from_str::<Option<crate::video::Video>>(&t).ok()).flatten();
+    match video.and_then(|v| v.by) {
+        Some(theirs) if theirs == by => beside(app_video, VIDEO).metadata().map_or(0, |m| m.len()),
+        _ => 0,
+    }
+}
+
+/// Whether an account has room for a video of `size` in place of the song's own.
+pub(crate) fn room_for_video(app: &App, by: &str, song: &Path, size: u64) -> Result<(), Failure> {
+    let fits = by == OWNER || used(app, by).saturating_sub(uploaded(song, by)) + size <= app.accounts.storage();
+    fits.then_some(()).ok_or_else(|| full(app))
+}
+
+/// How many bytes of audio and uploaded video an account has added.
 fn used(app: &App, by: &str) -> u64 {
     let theirs = |song: &Path| {
         let added = std::fs::read_to_string(beside(song, ADDED)).ok().and_then(|t| serde_json::from_str::<Added>(&t).ok());
         added.is_some_and(|a| a.by == by)
     };
     let songs = app.songs().unwrap_or_default();
-    songs.iter().filter(|s| theirs(&s.path)).filter_map(|s| s.path.metadata().ok()).map(|m| m.len()).sum()
+    let audio: u64 = songs.iter().filter(|s| theirs(&s.path)).filter_map(|s| s.path.metadata().ok()).map(|m| m.len()).sum();
+    audio + songs.iter().map(|s| uploaded(&s.path, by)).sum::<u64>()
 }
 
 fn full(app: &App) -> Failure {

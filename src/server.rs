@@ -1113,7 +1113,7 @@ fn video_of(song: &Path) -> Option<Option<Video>> {
     serde_json::from_str(&std::fs::read_to_string(beside(song, VIDEO_INFO)).ok()?).ok()
 }
 
-fn keep_video(song: &Path, video: Option<&Video>) -> Result<(), Failure> {
+pub(crate) fn keep_video(song: &Path, video: Option<&Video>) -> Result<(), Failure> {
     let text = serde_json::to_string(&video).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     std::fs::write(beside(song, VIDEO_INFO), text)
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save that: {e}")))
@@ -1195,7 +1195,10 @@ async fn video_progress(State(app): State<Arc<App>>, UrlPath(song): UrlPath<Stri
 }
 
 async fn show_video(State(app): State<Arc<App>>, UrlPath(song): UrlPath<String>, request: Request) -> Result<Response, Failure> {
-    file(&app, &song, Some(VIDEO), request).await
+    let mut response = file(&app, &song, Some(VIDEO), request).await?;
+    // Another video takes the same address, so the browser asks whether its copy is still the one.
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(response)
 }
 
 /// Keeps the user's own correction to where the song starts in its video.
@@ -1825,6 +1828,7 @@ fn router(app: Arc<App>) -> Router {
         .merge(crate::work::routes())
         .merge(crate::social::routes())
         .merge(crate::details::routes())
+        .merge(crate::upload::routes())
         .merge(crate::featured::routes())
         .merge(crate::player::routes())
         .merge(crate::family::routes())

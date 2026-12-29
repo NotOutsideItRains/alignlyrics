@@ -31,6 +31,7 @@ pub mod eclipse;
 pub mod discord;
 pub mod ttml;
 pub mod translate;
+pub mod upload;
 pub mod video;
 pub mod youtube;
 pub mod library;

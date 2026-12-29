@@ -438,6 +438,8 @@ function build(keep) {
     ['ai', song.ai ? 'Remove AI mark' : 'Mark as AI-made'],
     song.audio && song.video === null && ['video-find', 'Find a music video'],
     song.audio && ['video-link', 'Use a YouTube link'],
+    // A song only the helper knows has nowhere on the server to keep it.
+    song.audio && !song.local && ['video-upload', 'Upload a video'],
     song.video !== null && ['video-drop', 'Remove the video'],
     song.video !== null && ['video-show', showVideos ? 'Hide music videos' : 'Show music videos'],
     song.video !== null && showVideos && ['video-glow', glow ? 'Turn off video glow' : 'Turn on video glow'],
@@ -1185,7 +1187,7 @@ function videoStatus(song) {
     el('p', {}, state.text),
     bar,
     !state.busy && el('div', { class: 'actions' },
-      state.failed && button('Try again', () => { videoState.delete(song.file); return findVideo(song, state.link, true); }),
+      state.failed && button('Try again', () => { videoState.delete(song.file); return state.again ? state.again() : findVideo(song, state.link, true); }),
       button('Close', () => { videoState.delete(song.file); drawClip(); }, 'tonal')));
   if (bar) setBar(bar, state.percent);
   return node;
@@ -1269,6 +1271,8 @@ function showVideosAgain() {
 
 async function videoAct(what) {
   const song = current;
+  // The file picker only opens straight from the click, so nothing is waited for first.
+  if (what === 'video-upload') return chooseVideo(song);
   if (what === 'video-glow') {
     glow = !glow;
     localStorage.setItem('alignlyrics-glow', glow ? 'on' : 'off');
@@ -1301,6 +1305,60 @@ async function videoAct(what) {
   if (!box.value.trim()) return;
   showVideosAgain();
   await findVideo(song, box.value.trim(), true);
+}
+
+/** Asks for a video file on this device. */
+function chooseVideo(song) {
+  const input = el('input', { type: 'file', accept: 'video/mp4,video/quicktime,video/webm,.mkv' });
+  input.addEventListener('change', () => { if (input.files[0]) guard(uploadVideo)(song, input.files[0]); });
+  input.click();
+}
+
+// Sent in pieces, as a tunnel refuses one big request.
+const PIECE = 8 * 1024 * 1024;
+
+async function uploadVideo(song, file) {
+  if (videoBusy.has(song.file)) return toast('A video is already being added to this song.');
+  if (file.size > 1024 ** 3) return toast('Videos can be 1 GB at most.');
+  showVideosAgain();
+  videoBusy.add(song.file);
+  const show = (text, percent) => {
+    videoState.set(song.file, { busy: true, title: 'Adding your video', text, percent });
+    if (current?.file === song.file) drawClip();
+  };
+  // Not crypto.randomUUID, which a phone on the home network's plain http doesn't have.
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const to = `${url(song, 'video/upload')}?id=${id}`;
+  try {
+    for (let at = 0; at < file.size; at += PIECE) {
+      const percent = Math.round((at / file.size) * 100);
+      show(`Uploading. Keep this page open (${percent}%)`, percent);
+      await call(`${to}&at=${at}&of=${file.size}`, { method: 'PUT', body: file.slice(at, at + PIECE) });
+    }
+    show('Preparing your video', null);
+    for (let missed = 0; ;) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const answer = await json(to).catch((e) => { if (++missed > 30) throw e; return null; });
+      if (!answer) continue;
+      missed = 0;
+      if (answer.state === 'failed') throw new Error(answer.why);
+      if (answer.state === 'done') {
+        if (!answer.matched) toast("Its sound doesn't match this song, so it starts with the song. Use the timing button on the video to move it.");
+        break;
+      }
+      const step = await json(url(song, 'video/progress')).catch(() => null);
+      if (step) show(step.text, step.percent);
+    }
+    videoState.delete(song.file);
+  } catch (e) {
+    videoState.set(song.file, { title: "The video wasn't added", text: e.message, failed: true, again: () => guard(uploadVideo)(song, file) });
+    if (current?.file !== song.file) toast(`The video for "${names(song).title}" wasn't added.`);
+  } finally {
+    videoBusy.delete(song.file);
+  }
+  await loadSongs();
+  if (current?.file !== song.file || editing) return;
+  refresh();
 }
 
 /* ---------- Translation ---------- */
