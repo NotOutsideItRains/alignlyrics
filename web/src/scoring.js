@@ -226,6 +226,7 @@ export function judgeSong({ notes, step, heard, levels, lines, rapped }) {
     coverage: mix('coverage'),
     pitch: pitch.pitch,
     rhythm: rhythm.rhythm,
+    nonstop: false,
     lean: 0,
     best: rated[0] ?? null,
     worst: rated.length > 1 ? rated[rated.length - 1] : null,
@@ -240,10 +241,10 @@ export function voiceOf(levels) {
   return (level) => (level > least ? Math.min(1, (level - least) / Math.max(1e-6, loud * 0.6 - least)) : 0);
 }
 
-const smooth = (list) => list.map((_, i) => {
+const smooth = (list, reach = 3) => list.map((_, i) => {
   let sum = 0;
-  for (let j = i - 3; j <= i + 3; j++) sum += list[j] ?? 0;
-  return sum / 7;
+  for (let j = i - reach; j <= i + reach; j++) sum += list[j] ?? 0;
+  return sum / (2 * reach + 1);
 });
 
 /** How closely two lists rise and fall together: 1 exactly, 0 not at all, as for a steady noise. */
@@ -257,6 +258,20 @@ function together(a, b) {
     bb += (b[i] - mb) ** 2;
   }
   return aa > 1e-9 && bb > 1e-9 ? both / Math.sqrt(aa * bb) : 0;
+}
+
+/** How much a voice's loudness moves within a second of words: syllables move it, hum and hiss don't. */
+function liveliness(at, mask, levels) {
+  const level = smooth(at.map((i) => levels.get(i) ?? 0), 2);
+  const moved = [];
+  for (let from = 0; from + 50 <= at.length; from += 50) {
+    const second = level.slice(from, from + 50);
+    const mean = second.reduce((sum, v) => sum + v, 0) / 50;
+    if (mean < 0.012 || at.slice(from, from + 50).filter((i) => mask[i]).length < 25) continue;
+    moved.push(Math.sqrt(second.reduce((sum, v) => sum + (v - mean) ** 2, 0) / 50) / mean);
+  }
+  moved.sort((a, b) => a - b);
+  return moved[moved.length >> 1] ?? 0;
 }
 
 /**
@@ -298,7 +313,13 @@ export function judgeRhythm(words, step, levels, lines = [], { skip = [], least 
   const coverage = got / Math.max(1, said);
   // Words from another part of the song would rise and fall with a voice by about 0.15; the song's
   // own singer manages 0.75 or so.
-  const rhythm = Math.max(0, Math.min(1, (best - 0.15) / 0.55));
+  const timed = Math.max(0, Math.min(1, (best - 0.15) / 0.55));
+  // Words that run into each other leave nothing to be early or late against. The fewer pauses, the
+  // more it counts just to keep a voice going, one that moves as speech does.
+  const pauses = wanted.filter((v) => v < 0.5).length / Math.max(1, wanted.length);
+  const clear = Math.max(0, Math.min(1, (pauses - 0.03) / 0.1));
+  const alive = Math.max(0, Math.min(1, (liveliness(at, mask, levels) - 0.07) / 0.08));
+  const rhythm = clear * timed + (1 - clear) * alive;
   const rated = lines.map((line) => {
     const inside = at.filter((i) => i * step >= line.start && i * step < line.end);
     const right = inside.filter((i) => on(i) === Boolean(mask[i])).length;
@@ -312,7 +333,8 @@ export function judgeRhythm(words, step, levels, lines = [], { skip = [], least 
     rhythm: Math.round(100 * rhythm),
     coverage: Math.round(100 * coverage),
     // Only where there was enough of a rhythm to be early or late with.
-    lean: rhythm < 0.3 ? 0 : late >= 18 ? 1 : late <= 0 ? -1 : 0,
+    nonstop: clear < 0.5,
+    lean: clear < 0.5 || rhythm < 0.3 ? 0 : late >= 18 ? 1 : late <= 0 ? -1 : 0,
     best: rated.length > 1 ? rated[0] : null,
     worst: rated.length > 1 ? rated[rated.length - 1] : null,
   };
@@ -355,6 +377,7 @@ export function remarks(result) {
       : `You sang for ${result.coverage}% of the singing parts. The rest was a committed silence.`);
   }
   if (result.rap) {
+    if (result.nonstop) said.push('This one hardly stops for breath, so it mostly scores keeping up, not timing.');
     if (result.lean > 0) said.push('You were dragging behind the beat.');
     if (result.lean < 0) said.push('You were rushing ahead of the beat.');
     return said;
